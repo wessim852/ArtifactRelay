@@ -71,6 +71,14 @@ measurement.
   `go test -json ./... -count=1 -timeout=60s` passed 374 tests/subtests in all three
   packages, zero failures/skips, with isolated disposable Redis 8.12.2; Redis and
   its internal network were removed. `go vet ./...` passed.
+- Post-commit review found one overbroad target guard: unknown `/other/` and a
+  literal invalid digest character received the wrong stable errors. Three
+  failing regressions reproduced it; the narrowed guard passed them.
+  `gateway-tests-final.jsonl` records 64 focused passes and
+  `full-suite-final.jsonl`/`full-suite-final-commands.json` record 377 full-suite
+  test/subtest passes, zero failures/skips, with a new disposable Redis instance
+  and complete cleanup. Final `go vet ./...` passed. The standards review had
+  no findings; the spec review's one finding was corrected.
 
 Tests use real HTTP/TCP except a deliberately panicking transport and failing
 response writer for synthetic unexpected/committed failures. Those checks are

@@ -155,7 +155,7 @@ func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := r.URL.Path
-	if r.RequestURI != p || strings.ContainsAny(p, "%\\") || strings.Contains(p, "//") || strings.Contains("/"+strings.Trim(p, "/")+"/", "/./") || strings.Contains("/"+strings.Trim(p, "/")+"/", "/../") || (strings.HasSuffix(p, "/") && p != "/" && p != "/artifacts/") {
+	if r.RequestURI != p || strings.Contains(p, "//") || strings.Contains(p+"/", "/./") || strings.Contains(p+"/", "/../") {
 		fail(w, r, 400, "invalid_request_target")
 		return
 	}

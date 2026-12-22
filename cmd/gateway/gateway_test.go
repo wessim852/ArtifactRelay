@@ -92,10 +92,13 @@ func TestGatewayRejectsBeforeOriginWork(t *testing.T) {
 		code                    string
 	}{
 		{"GET", "/other", "", 404, "route_not_found"},
+		{"GET", "/other/", "", 404, "route_not_found"},
+		{"HEAD", "/other/", "", 404, "route_not_found"},
 		{"POST", "/other", "", 404, "route_not_found"},
 		{"GET", "/artifacts", "", 404, "route_not_found"},
 		{"GET", "/artifacts/", "", 400, "invalid_digest"},
 		{"GET", "/artifacts/ABC", "", 400, "invalid_digest"},
+		{"GET", "/artifacts/bad\\digest", "", 400, "invalid_digest"},
 		{"GET", "/artifacts/" + strings.ToUpper(helloDigest), "", 400, "invalid_digest"},
 		{"GET", valid + "?", "", 400, "invalid_request_target"},
 		{"POST", valid + "?x=1", "", 400, "invalid_request_target"},
