@@ -1,3 +1,6 @@
 .cache/
 artifacts/
-graphify-out/cache/
+.scratch/
+graphify-out/
+GLOSSARY.md
+AGENTS.md
