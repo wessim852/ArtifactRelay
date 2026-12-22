@@ -1,0 +1,266 @@
+{
+  "go.mod": {
+    "mtime": 1797956663.3103225,
+    "seen": 1797957305.981638,
+    "ast_hash": "10ecfb5abe8854417d3152bb7615ca36",
+    "semantic_hash": ""
+  },
+  "tools/feasibility/http_test.go": {
+    "mtime": 1797970245.9928164,
+    "seen": 1797970467.1815329,
+    "ast_hash": "620c141c4e621529e99d04ae873906a2",
+    "semantic_hash": ""
+  },
+  "tools/feasibility/metrics_test.go": {
+    "mtime": 1797956571.590162,
+    "seen": 1797957305.9816513,
+    "ast_hash": "4da6e0d4190204e0fa6db1960d14e71c",
+    "semantic_hash": ""
+  },
+  "tools/feasibility/redis_test.go": {
+    "mtime": 1797970549.9301968,
+    "seen": 1797970625.925646,
+    "ast_hash": "8a347d28a32e49f41935561c2a7bb1f8",
+    "semantic_hash": ""
+  },
+  "docs/adr/0001-content-identity-and-verified-whole-files.md": {
+    "mtime": 1797954452.5592976,
+    "seen": 1797957305.98166,
+    "ast_hash": "07d8232efd1ed7a4214ea825ece0a455",
+    "semantic_hash": ""
+  },
+  "docs/adr/0002-fixed-membership-and-origin-fallback.md": {
+    "mtime": 1797954452.5992978,
+    "seen": 1797957305.9816628,
+    "ast_hash": "76ccdc31a633c88008dbc15404347bf2",
+    "semantic_hash": ""
+  },
+  "docs/adr/0003-independent-bounded-shared-work.md": {
+    "mtime": 1797954452.638298,
+    "seen": 1797957305.9816651,
+    "ast_hash": "0242823c2519138f4dc9894172fa7f48",
+    "semantic_hash": ""
+  },
+  "docs/consistency-review.md": {
+    "mtime": 1797969563.2191517,
+    "seen": 1797970467.1815596,
+    "ast_hash": "e6390012799e5afedd533d733186d518",
+    "semantic_hash": ""
+  },
+  "docs/day-one-feasibility.md": {
+    "mtime": 1797970881.5422478,
+    "seen": 1797970882.0269482,
+    "ast_hash": "b1c700485e73e33c8b27dc44f5804aa9",
+    "semantic_hash": ""
+  },
+  "docs/delivery-plan.md": {
+    "mtime": 1797955849.9688303,
+    "seen": 1797957305.9816716,
+    "ast_hash": "263f54429f3f02a0fc6bea41388cc395",
+    "semantic_hash": ""
+  },
+  "docs/design.md": {
+    "mtime": 1797969878.2609468,
+    "seen": 1797970467.1815667,
+    "ast_hash": "86be0580aaa4b3bd7756d2ccd27f69c4",
+    "semantic_hash": ""
+  },
+  "docs/scope-for-approval.md": {
+    "mtime": 1797971447.4003758,
+    "seen": 1797971474.1264858,
+    "ast_hash": "d3e23ab00c37ab23981b2d1993dfa831",
+    "semantic_hash": ""
+  },
+  "tools/feasibility/nginx_probe.py": {
+    "mtime": 1797970798.4656575,
+    "seen": 1797970882.0269382,
+    "ast_hash": "1768c53a76d84f32fd5414c43b106e2b",
+    "semantic_hash": ""
+  },
+  "cmd/fixtures/main.go": {
+    "mtime": 1797972839.3066773,
+    "seen": 1797973171.2460666,
+    "ast_hash": "334edc5789231778127d66d98d2c0e09",
+    "semantic_hash": ""
+  },
+  "cmd/fixtures/main_test.go": {
+    "mtime": 1797970798.5396578,
+    "seen": 1797970882.0269265,
+    "ast_hash": "5d38fc06ffca540d4afb43204b05a19c",
+    "semantic_hash": ""
+  },
+  "docs/fixtures.md": {
+    "mtime": 1797973108.2679462,
+    "seen": 1797973171.2461355,
+    "ast_hash": "6067645a416f258914528177b04c62f0",
+    "semantic_hash": ""
+  },
+  "AGENTS.md": {
+    "mtime": 1797972496.3342352,
+    "seen": 1797973171.2461202,
+    "ast_hash": "56ad74ebb2c898f712578e1052de8c7e",
+    "semantic_hash": ""
+  },
+  "GLOSSARY.md": {
+    "mtime": 1797954452.4052968,
+    "seen": 1797971474.1264694,
+    "ast_hash": "30f07c28d4e414066bd21927d37fd69d",
+    "semantic_hash": ""
+  },
+  "docs/agents/domain.md": {
+    "mtime": 1797971447.251863,
+    "seen": 1797971474.126475,
+    "ast_hash": "35f13ad9088ba4bbc8e2b56ad6f105d1",
+    "semantic_hash": ""
+  },
+  "docs/agents/issue-tracker.md": {
+    "mtime": 1797971447.1398656,
+    "seen": 1797971474.1264763,
+    "ast_hash": "d831f2f5bd557b8c55ecd0ecfa0725e7",
+    "semantic_hash": ""
+  },
+  "docs/agents/triage-labels.md": {
+    "mtime": 1797971447.204864,
+    "seen": 1797971474.1264775,
+    "ast_hash": "2cee24773d8414859baba854c035ad51",
+    "semantic_hash": ""
+  },
+  "docs/spec.md": {
+    "mtime": 1797971553.4417899,
+    "seen": 1797971554.030809,
+    "ast_hash": "7143c72f554919fa8b5b23cfaf87c60e",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/spec.md": {
+    "mtime": 1797971553.4416869,
+    "seen": 1797971554.0307784,
+    "ast_hash": "09f52e1aca99c8d9fed8998dd6c41b6d",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/01-serve-private-fixture-origin.md": {
+    "mtime": 1797973315.6509733,
+    "seen": 1797973336.3457618,
+    "ast_hash": "3805d6c53afe29fa7713fb3e58049aeb",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/02-retrieve-verified-artifacts.md": {
+    "mtime": 1797972078.2900937,
+    "seen": 1797972130.1833365,
+    "ast_hash": "37c820ada85849b843ef562026670f6c",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/03-reject-faulty-origin-responses.md": {
+    "mtime": 1797972078.371097,
+    "seen": 1797972130.1833377,
+    "ast_hash": "56b9853791b7c8c582eebb377b070ad4",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/04-cache-and-recover-artifacts.md": {
+    "mtime": 1797972078.4401,
+    "seen": 1797972130.1833386,
+    "ast_hash": "c64f6237ff3bdbd2c4d743908820f5b3",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/05-route-across-cache-nodes.md": {
+    "mtime": 1797972078.5291035,
+    "seen": 1797972130.18334,
+    "ast_hash": "4bfe3e650e113758dfe3f38753187ee6",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/06-share-retrievals-and-cancel-independently.md": {
+    "mtime": 1797972078.6171072,
+    "seen": 1797972130.1833413,
+    "ast_hash": "c93063835dc7d4f1dceee9041dc87daa",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/07-remain-bounded-under-overload.md": {
+    "mtime": 1797972078.6981106,
+    "seen": 1797972130.1833422,
+    "ast_hash": "098c54c022e9630b2f50d1c4cb91469f",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/08-retrieve-through-two-gateways.md": {
+    "mtime": 1797972078.779114,
+    "seen": 1797972130.1833434,
+    "ast_hash": "255f6b6ccf16c3cc6e2376f28e48d581",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/09-drain-and-restart-gateways.md": {
+    "mtime": 1797972078.8431168,
+    "seen": 1797972130.1833444,
+    "ast_hash": "d34b5c2d4f5a580214c8ac06482046e3",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/10-reproduce-dependency-failures.md": {
+    "mtime": 1797972078.9171197,
+    "seen": 1797972130.1833456,
+    "ast_hash": "f240e3411eaa709ee3dafa4c246fdfb9",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/11-observe-retrieval-independently.md": {
+    "mtime": 1797972078.9761221,
+    "seen": 1797972130.1833467,
+    "ast_hash": "5e114753b8db710b1d6a4c0d3476c1de",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/12-demonstrate-placement-maintenance.md": {
+    "mtime": 1797972079.0571256,
+    "seen": 1797972130.1833477,
+    "ast_hash": "d192807ca6485f3e0e63839a376ccc4b",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/13-pass-repeated-acceptance.md": {
+    "mtime": 1797972079.1261284,
+    "seen": 1797972130.183349,
+    "ast_hash": "0e9eb3b4bededce5d3478bb8d9a49b87",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/14-measure-cold-warm-retrieval.md": {
+    "mtime": 1797972079.2001314,
+    "seen": 1797972130.18335,
+    "ast_hash": "4122043554d076e63fa8ec7de7ac097d",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/15-measure-throughput-scaling.md": {
+    "mtime": 1797972079.2741346,
+    "seen": 1797972130.183351,
+    "ast_hash": "cb5c7c5b7e5af669ce47df8ccc6767b5",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/issues/16-complete-demo-and-handoff.md": {
+    "mtime": 1797972079.3491378,
+    "seen": 1797972130.1833522,
+    "ast_hash": "fc6341781541ce48d462b3b6926fde3a",
+    "semantic_hash": ""
+  },
+  "cmd/fixtures/serve.go": {
+    "mtime": 1797973234.0483794,
+    "seen": 1797973336.3457444,
+    "ast_hash": "94f3a7b0e483916000d4d901d7ab5ef3",
+    "semantic_hash": ""
+  },
+  "cmd/fixtures/serve_test.go": {
+    "mtime": 1797973216.057715,
+    "seen": 1797973336.345747,
+    "ast_hash": "b9037c8092862d477d63ec06f06ea661",
+    "semantic_hash": ""
+  },
+  "tools/origin_demo.py": {
+    "mtime": 1797973257.2259612,
+    "seen": 1797973336.3457606,
+    "ast_hash": "29d17f2f6e46a15cf928651067256c24",
+    "semantic_hash": ""
+  },
+  ".scratch/artifactrelay/learning-record.md": {
+    "mtime": 1797973315.7239723,
+    "seen": 1797973336.3457825,
+    "ast_hash": "86473f8a6af3bd8d4b859c5416925076",
+    "semantic_hash": ""
+  },
+  "docs/private-origin.md": {
+    "mtime": 1797973315.5739746,
+    "seen": 1797973336.345801,
+    "ast_hash": "b53f6512e60a60fc2cf9ef64a28a02b6",
+    "semantic_hash": ""
+  }
+}
