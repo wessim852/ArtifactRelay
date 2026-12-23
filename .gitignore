@@ -5,3 +5,10 @@ artifacts/
 graphify-out/
 GLOSSARY.md
 AGENTS.md
+docs/agents/
+docs/consistency-review.md
+docs/day-one-feasibility.md
+docs/delivery-plan.md
+docs/design.md
+docs/scope-for-approval.md
+docs/spec.md
