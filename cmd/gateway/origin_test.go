@@ -243,9 +243,23 @@ func TestGatewayOriginProtocolBoundary(t *testing.T) {
 		{"declared_oversize", "HTTP/1.1 200 OK\r\nContent-Length: 9223372036854775807\r\n\r\n", "origin_invalid_artifact"},
 		{"gzip", "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 5\r\n\r\nhello", "origin_failure"},
 		{"informational", "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", "origin_failure"},
+		{"continue", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", "origin_failure"},
 		{"trailer", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-Fault: yes\r\n\r\n", "origin_failure"},
 		{"lengthless", "HTTP/1.1 200 OK\r\n\r\nhello", ""},
 		{"chunked", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", ""},
+		{"identity", "HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\nContent-Length: 5\r\n\r\nhello", ""},
+		{"http10", "HTTP/1.0 404 Missing\r\nContent-Length: 0\r\n\r\n", "origin_failure"},
+		{"invalid_length_before_absence", "HTTP/1.1 404 Missing\r\nContent-Length: bad\r\n\r\n", "origin_failure"},
+		{"conflicting_lengths_before_absence", "HTTP/1.1 404 Missing\r\nContent-Length: 0\r\nContent-Length: 5\r\n\r\n", "origin_failure"},
+		{"malformed_header_before_absence", "HTTP/1.1 404 Missing\r\ninvalid header\r\n\r\n", "origin_failure"},
+		{"encoding_before_absence", "HTTP/1.1 404 Missing\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n", "origin_failure"},
+		{"unsupported_transfer_before_absence", "HTTP/1.1 404 Missing\r\nTransfer-Encoding: gzip\r\n\r\n", "origin_failure"},
+		{"announced_trailer_before_absence", "HTTP/1.1 404 Missing\r\nTransfer-Encoding: chunked\r\nTrailer: X-Fault\r\n\r\n", "origin_failure"},
+		{"announced_trailer", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-Fault\r\n\r\n5\r\nhello\r\n0\r\nX-Fault: yes\r\n\r\n", "origin_failure"},
+		{"switch_protocol", "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: fault\r\n\r\n", "origin_failure"},
+		{"malformed_chunk_size", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nz\r\nhello\r\n0\r\n\r\n", "origin_failure"},
+		{"truncated_chunk_terminator", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n", "origin_failure"},
+		{"truncated_head", "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n", "origin_failure"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			origin := rawOrigin(t, func(c net.Conn) { io.WriteString(c, tc.wire) })

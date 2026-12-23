@@ -60,14 +60,18 @@ def probe():
     print(json.dumps({"verified_artifacts": len(manifest["artifacts"]), "http_attempts": attempts}))
 
 
-def demo():
+def demo(scenario=None):
     root = Path(__file__).resolve().parents[1]
     corpus = root / "artifacts/fixtures/corpus"
     name = "artifactrelay-gateway-" + uuid.uuid4().hex[:12]
-    evidence_dir = root / "artifacts/ticket02"
+    ticket = "ticket03" if scenario is not None else "ticket02"
+    evidence_dir = root / "artifacts" / ticket
     evidence_dir.mkdir(parents=True, exist_ok=True)
     evidence_path = evidence_dir / (name + ".json")
     evidence = {"name": name, "commands": [], "passed": False}
+    if scenario is not None:
+        from origin_faults import SCENARIOS
+        evidence["fault"] = {"scenario": scenario, **SCENARIOS[scenario]}
     created = []
 
     def docker(*args):
@@ -101,7 +105,7 @@ def demo():
                    "--mount", f"type=bind,src={root}/.cache/go-build,dst=/cache/build",
                    "--env", "GOCACHE=/cache/build", "--env", "GOTOOLCHAIN=local", "--env", "CGO_ENABLED=0",
                    GO_IMAGE, "go", "build", "-mod=readonly", "-o", "/out/", "./cmd/fixtures", "./cmd/gateway")
-            docker("network", "create", "--internal", "--label", "com.artifactrelay.purpose=ticket02", name)
+            docker("network", "create", "--internal", "--label", "com.artifactrelay.purpose=" + ticket, name)
             created.append(("network", "rm", name))
             for service, memory, cpu, command in [
                 ("origin", "128m", "0.25", ["serve", "/corpus"]),
@@ -112,13 +116,18 @@ def demo():
                 mounts = ["--mount", f"type=bind,src={output}/{binary},dst=/app,readonly"]
                 if service == "origin":
                     mounts += ["--mount", f"type=bind,src={corpus},dst=/corpus,readonly"]
+                image, entrypoint = GO_IMAGE, "/app"
+                if service == "origin" and scenario is not None:
+                    image, entrypoint = CLIENT_IMAGE, "python"
+                    mounts += ["--mount", f"type=bind,src={Path(__file__).parent.resolve()},dst=/tools,readonly"]
+                    command = ["/tools/origin_faults.py", "serve", scenario]
                 docker("create", "--name", container, "--network", name, "--network-alias", service,
                        "--read-only", "--memory", memory, "--memory-swap", memory, "--cpus", cpu,
                        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64",
                        "--user", f"{os.getuid()}:{os.getgid()}", "--env", "GOMAXPROCS=1",
                        "--env", "GOMEMLIMIT=" + ("96MiB" if service == "origin" else "192MiB"),
-                       "--label", "com.artifactrelay.purpose=ticket02", *mounts,
-                       "--entrypoint", "/app", GO_IMAGE, *command)
+                       "--label", "com.artifactrelay.purpose=" + ticket, *mounts,
+                       "--entrypoint", entrypoint, image, *command)
                 created.append(("rm", "-f", container))
                 docker("start", container)
             evidence["probe"] = json.loads(docker(
@@ -127,7 +136,18 @@ def demo():
                 "--user", f"{os.getuid()}:{os.getgid()}",
                 "--mount", f"type=bind,src={Path(__file__).parent.resolve()},dst=/tools,readonly",
                 "--mount", f"type=bind,src={corpus},dst=/corpus,readonly",
-                CLIENT_IMAGE, "python", "/tools/gateway_demo.py", "probe"))
+                CLIENT_IMAGE, "python", "/tools/origin_faults.py" if scenario is not None else "/tools/gateway_demo.py",
+                "probe", *([scenario] if scenario is not None else [])))
+            if scenario is not None:
+                logs = docker("logs", name + "-origin")
+                evidence["origin_events"] = [json.loads(line) for line in logs.splitlines()]
+                attempts = [entry for entry in evidence["origin_events"] if entry["event"] == "attempt"]
+                closed = [entry for entry in evidence["origin_events"] if entry["event"] == "closed"]
+                expected = 0 if scenario == "refused" else 3
+                assert len(attempts) == expected, attempts
+                assert len({entry["peer"] for entry in attempts}) == expected, "origin connection reused"
+                assert len(closed) == expected, "fault origin has unfinished connections"
+                assert all(entry["request"].startswith("GET /artifacts/") for entry in attempts), "unexpected redirect/replay"
             evidence["containers"] = {}
             for service, limit, cpu in [("origin", 128 << 20, 250000000), ("gateway", 256 << 20, 1000000000)]:
                 container = name + "-" + service
@@ -142,11 +162,21 @@ def demo():
                 assert peak < limit
                 evidence["containers"][service] = {"configuration": config, "memory_peak_bytes": peak}
             assert json.loads(docker("network", "inspect", name))[0]["Internal"]
-            evidence["after"] = snapshot()
-            assert evidence["before"] == evidence["after"], "baseline fixtures changed"
             evidence["passed"] = True
     finally:
         errors = []
+        if scenario is not None and "origin_events" not in evidence and ("rm", "-f", name + "-origin") in created:
+            try:
+                evidence["origin_events"] = [json.loads(line) for line in docker("logs", name + "-origin").splitlines()]
+            except Exception as error:
+                errors.append("fault log capture failed: " + str(error))
+        if "before" in evidence:
+            try:
+                evidence["after"] = snapshot()
+                if evidence["before"] != evidence["after"]:
+                    errors.append("baseline fixtures changed")
+            except Exception as error:
+                errors.append("fixture snapshot failed: " + str(error))
         for args in reversed(created):
             try:
                 docker(*args)
@@ -158,8 +188,9 @@ def demo():
         evidence_path.write_text(json.dumps(evidence, indent=2) + "\n")
         print(evidence_path)
         if errors:
-            raise RuntimeError("owned-resource cleanup failed: " + "; ".join(errors))
-    print("PASS: 262 verified artifacts through a private gateway; resource caps and unchanged fixtures checked")
+            raise RuntimeError("scenario finalization failed: " + "; ".join(errors))
+    print("PASS: " + ("fault " + scenario if scenario is not None else "262 verified artifacts") +
+          "; private resource caps, unchanged fixtures and cleanup checked")
 
 
 if __name__ == "__main__":
