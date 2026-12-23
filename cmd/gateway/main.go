@@ -7,12 +7,19 @@ import (
 )
 
 func run(args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: gateway http://origin:8080")
+	if len(args) < 1 || len(args) > 2 {
+		return fmt.Errorf("usage: gateway http://origin:8080 [cache-host:6379]")
 	}
 	g, err := newGateway(args[0])
 	if err != nil {
 		return err
+	}
+	if len(args) == 2 {
+		g.cache, err = newRedisCache(args[1])
+		if err != nil {
+			return err
+		}
+		defer g.cache.pool.Close()
 	}
 	listener, err := net.Listen("tcp", ":8080")
 	if err != nil {

@@ -11,6 +11,9 @@ The command validates one fixed HTTP origin before listening on port 8080. Deplo
 on the private Docker network without publishing this port. Versioned membership
 configuration belongs to the later cache-placement work.
 
+Ticket 04 adds the optional single-owner Redis argument; see
+[Verified single-owner cache](private-cache.md) for behavior and reproduction.
+
 Candidates are read through a 1 MiB plus one detection-byte limit, then verified
 with standard-library SHA-256 before any success headers or artifact bytes are
 sent. Declared length never determines allocation. Empty artifacts return 200

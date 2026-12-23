@@ -60,11 +60,11 @@ def probe():
     print(json.dumps({"verified_artifacts": len(manifest["artifacts"]), "http_attempts": attempts}))
 
 
-def demo(scenario=None):
+def demo(scenario=None, cache=False):
     root = Path(__file__).resolve().parents[1]
     corpus = root / "artifacts/fixtures/corpus"
     name = "artifactrelay-gateway-" + uuid.uuid4().hex[:12]
-    ticket = "ticket03" if scenario is not None else "ticket02"
+    ticket = "ticket04" if cache else "ticket03" if scenario is not None else "ticket02"
     evidence_dir = root / "artifacts" / ticket
     evidence_dir.mkdir(parents=True, exist_ok=True)
     evidence_path = evidence_dir / (name + ".json")
@@ -103,24 +103,38 @@ def demo(scenario=None):
                    "--workdir", "/src", "--mount", f"type=bind,src={root},dst=/src,readonly",
                    "--mount", f"type=bind,src={output},dst=/out",
                    "--mount", f"type=bind,src={root}/.cache/go-build,dst=/cache/build",
-                   "--env", "GOCACHE=/cache/build", "--env", "GOTOOLCHAIN=local", "--env", "CGO_ENABLED=0",
+                   "--mount", f"type=bind,src={root}/.cache/go-mod,dst=/cache/mod,readonly",
+                   "--env", "GOCACHE=/cache/build", "--env", "GOMODCACHE=/cache/mod",
+                   "--env", "GOTOOLCHAIN=local", "--env", "CGO_ENABLED=0",
                    GO_IMAGE, "go", "build", "-mod=readonly", "-o", "/out/", "./cmd/fixtures", "./cmd/gateway")
             docker("network", "create", "--internal", "--label", "com.artifactrelay.purpose=" + ticket, name)
             created.append(("network", "rm", name))
+            if cache:
+                from cache_demo import REDIS_IMAGE
+                docker("create", "--name", name + "-redis", "--network", name, "--network-alias", "redis",
+                       "--read-only", "--memory", "256m", "--memory-swap", "256m", "--cpus", "0.5",
+                       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64",
+                       "--label", "com.artifactrelay.purpose=" + ticket,
+                       "--mount", f"type=bind,src={root}/config/redis.conf,dst=/redis.conf,readonly",
+                       REDIS_IMAGE, "redis-server", "/redis.conf")
+                created.append(("rm", "-f", name + "-redis"))
+                docker("start", name + "-redis")
             for service, memory, cpu, command in [
                 ("origin", "128m", "0.25", ["serve", "/corpus"]),
                 ("gateway", "256m", "1", ["http://origin:8080"]),
             ]:
                 binary = "fixtures" if service == "origin" else "gateway"
+                if cache and service == "gateway":
+                    command += ["redis:6379"]
                 container = name + "-" + service
                 mounts = ["--mount", f"type=bind,src={output}/{binary},dst=/app,readonly"]
                 if service == "origin":
                     mounts += ["--mount", f"type=bind,src={corpus},dst=/corpus,readonly"]
                 image, entrypoint = GO_IMAGE, "/app"
-                if service == "origin" and scenario is not None:
+                if service == "origin" and (scenario is not None or cache):
                     image, entrypoint = CLIENT_IMAGE, "python"
                     mounts += ["--mount", f"type=bind,src={Path(__file__).parent.resolve()},dst=/tools,readonly"]
-                    command = ["/tools/origin_faults.py", "serve", scenario]
+                    command = ["/tools/cache_demo.py", "serve"] if cache else ["/tools/origin_faults.py", "serve", scenario]
                 docker("create", "--name", container, "--network", name, "--network-alias", service,
                        "--read-only", "--memory", memory, "--memory-swap", memory, "--cpus", cpu,
                        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64",
@@ -136,8 +150,17 @@ def demo(scenario=None):
                 "--user", f"{os.getuid()}:{os.getgid()}",
                 "--mount", f"type=bind,src={Path(__file__).parent.resolve()},dst=/tools,readonly",
                 "--mount", f"type=bind,src={corpus},dst=/corpus,readonly",
-                CLIENT_IMAGE, "python", "/tools/origin_faults.py" if scenario is not None else "/tools/gateway_demo.py",
+                CLIENT_IMAGE, "python", "/tools/cache_demo.py" if cache else "/tools/origin_faults.py" if scenario is not None else "/tools/gateway_demo.py",
                 "probe", *([scenario] if scenario is not None else [])))
+            if cache:
+                evidence["origin_events"] = [json.loads(line) for line in docker("logs", name + "-origin").splitlines()]
+                assert len(evidence["origin_events"]) == 1, evidence["origin_events"]
+                evidence["redis_commands"] = docker("exec", name + "-redis", "redis-cli", "INFO", "commandstats")
+                assert "cmdstat_eval:calls=2," in evidence["redis_commands"], evidence["redis_commands"]
+                assert "cmdstat_set:calls=1," in evidence["redis_commands"], evidence["redis_commands"]
+                from cache_demo import HELLO_DIGEST
+                assert docker("exec", name + "-redis", "redis-cli", "--raw", "GET", HELLO_DIGEST).strip() == "hello"
+                evidence["redis_configuration"] = docker("exec", name + "-redis", "redis-cli", "CONFIG", "GET", "*")
             if scenario is not None:
                 logs = docker("logs", name + "-origin")
                 evidence["origin_events"] = [json.loads(line) for line in logs.splitlines()]
@@ -149,7 +172,10 @@ def demo(scenario=None):
                 assert len(closed) == expected, "fault origin has unfinished connections"
                 assert all(entry["request"].startswith("GET /artifacts/") for entry in attempts), "unexpected redirect/replay"
             evidence["containers"] = {}
-            for service, limit, cpu in [("origin", 128 << 20, 250000000), ("gateway", 256 << 20, 1000000000)]:
+            profiles = [("origin", 128 << 20, 250000000), ("gateway", 256 << 20, 1000000000)]
+            if cache:
+                profiles.append(("redis", 256 << 20, 500000000))
+            for service, limit, cpu in profiles:
                 container = name + "-" + service
                 config = json.loads(docker("inspect", container))[0]
                 assert config["HostConfig"]["Memory"] == limit
@@ -165,7 +191,7 @@ def demo(scenario=None):
             evidence["passed"] = True
     finally:
         errors = []
-        if scenario is not None and "origin_events" not in evidence and ("rm", "-f", name + "-origin") in created:
+        if (scenario is not None or cache) and "origin_events" not in evidence and ("rm", "-f", name + "-origin") in created:
             try:
                 evidence["origin_events"] = [json.loads(line) for line in docker("logs", name + "-origin").splitlines()]
             except Exception as error:
@@ -189,7 +215,7 @@ def demo(scenario=None):
         print(evidence_path)
         if errors:
             raise RuntimeError("scenario finalization failed: " + "; ".join(errors))
-    print("PASS: " + ("fault " + scenario if scenario is not None else "262 verified artifacts") +
+    print("PASS: " + ("cold retrieval and verified Redis hit" if cache else "fault " + scenario if scenario is not None else "262 verified artifacts") +
           "; private resource caps, unchanged fixtures and cleanup checked")
 
 

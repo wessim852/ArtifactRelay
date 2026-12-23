@@ -18,6 +18,7 @@ import (
 const artifactLimit = 1 << 20
 
 type gateway struct {
+	cache    *redisCache
 	origin   string
 	client   *http.Client
 	requests chan struct{}
@@ -57,6 +58,19 @@ func newGateway(rawOrigin string) (*gateway, error) {
 }
 
 func (g *gateway) retrieve(ctx context.Context, digest string) ([]byte, *retrievalError) {
+	if g.cache != nil {
+		if body, ok := g.cache.read(ctx, digest); ok {
+			return body, nil
+		}
+	}
+	body, failure := g.retrieveOrigin(ctx, digest)
+	if failure == nil && g.cache != nil {
+		g.cache.write(ctx, digest, body)
+	}
+	return body, failure
+}
+
+func (g *gateway) retrieveOrigin(ctx context.Context, digest string) ([]byte, *retrievalError) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	select {
