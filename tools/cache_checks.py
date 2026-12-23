@@ -9,10 +9,11 @@ from cache_demo import REDIS_IMAGE
 from origin_demo import GO_IMAGE
 
 
-def main():
+def main(routing=False, full=True):
     root = Path(__file__).resolve().parents[1]
-    name = "artifactrelay-cache-checks-" + uuid.uuid4().hex[:12]
-    output = root / "artifacts/ticket04" / name
+    ticket = "ticket05" if routing else "ticket04"
+    name = "artifactrelay-" + ticket + "-" + uuid.uuid4().hex[:12]
+    output = root / "artifacts" / ticket / name
     output.mkdir(parents=True)
     commands = []
 
@@ -28,15 +29,17 @@ def main():
 
     created = []
     try:
-        docker("network", "create", "--internal", "--label", "com.artifactrelay.purpose=ticket04", name)
+        docker("network", "create", "--internal", "--label", "com.artifactrelay.purpose=" + ticket, name)
         created.append(("network", "rm", name))
-        docker("create", "--name", name + "-redis", "--network", name, "--network-alias", "redis",
-               "--read-only", "--memory", "256m", "--memory-swap", "256m", "--cpus", "0.5",
-               "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64",
-               "--mount", f"type=bind,src={root}/config/redis.conf,dst=/redis.conf,readonly",
-               REDIS_IMAGE, "redis-server", "/redis.conf")
-        created.append(("rm", "-f", name + "-redis"))
-        docker("start", name + "-redis")
+        nodes = ["redis-a", "redis-b", "redis-c"] if routing else ["redis"]
+        for node in nodes:
+            docker("create", "--name", name + "-" + node, "--network", name, "--network-alias", node,
+                   "--read-only", "--memory", "256m", "--memory-swap", "256m", "--cpus", "0.5",
+                   "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64",
+                   "--mount", f"type=bind,src={root}/config/redis.conf,dst=/redis.conf,readonly",
+                   REDIS_IMAGE, "redis-server", "/redis.conf")
+            created.append(("rm", "-f", name + "-" + node))
+            docker("start", name + "-" + node)
         compiler = Path("/run/current-system/sw/bin/gcc").resolve(strict=True)
         runner = ["run", "--rm", "--network", name, "--read-only", "--memory", "1g", "--cpus", "2",
                   "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128",
@@ -47,13 +50,30 @@ def main():
                   "--mount", "type=bind,src=/nix/store,dst=/nix/store,readonly",
                   "--env", "GOCACHE=/cache/build", "--env", "GOMODCACHE=/cache/mod",
                   "--env", "GOTOOLCHAIN=local", "--env", "CGO_ENABLED=1", "--env", f"CC={compiler}",
-                  "--env", "ARTIFACTRELAY_REDIS_ADDR=redis:6379", GO_IMAGE]
-        for label, args in [
+                  "--env", "ARTIFACTRELAY_REDIS_ADDR=" + nodes[0] + ":6379"]
+        if routing:
+            runner += ["--env", "ARTIFACTRELAY_ROUTING_ADDRS=redis-a:6379,redis-b:6379,redis-c:6379",
+                       "--env", "ARTIFACTRELAY_GATEWAY_BIN=/tmp/gateway"]
+        runner += [GO_IMAGE]
+        checks = [
             ("focused", ["go", "test", "-mod=readonly", "-race", "-json", "./cmd/gateway", "-run",
+                         "TestRing|TestConfiguration|TestRouting|TestGatewayCache|TestCacheConfiguration" if routing else
                          "TestGatewayCache|TestCacheConfiguration", "-count=3", "-timeout=40s"]),
             ("vet", ["go", "vet", "-mod=readonly", "./..."]),
-            ("full-suite", ["go", "test", "-mod=readonly", "-race", "-p=1", "-json", "./...", "-count=1", "-timeout=90s"]),
-        ]:
+        ]
+        if full:
+            checks += [("full-suite", ["go", "test", "-mod=readonly", "-race", "-p=1", "-json", "./...", "-count=1", "-timeout=90s"])]
+        for label, args in checks:
+            if routing and label == "vet":
+                docker("stop", "--time", "1", name + "-redis-b")
+                stopped = runner[:-1] + ["--env", "ARTIFACTRELAY_OWNER_STOPPED=1", GO_IMAGE]
+                log = docker(*stopped, "go", "test", "-mod=readonly", "-race", "-json", "./cmd/gateway", "-run",
+                             "^TestRoutingUnavailableOwner$", "-count=3", "-timeout=30s")
+                (output / "stopped-owner.jsonl").write_text(log)
+                docker("start", name + "-redis-b")
+                print("PASS: stopped-owner", flush=True)
+            if routing and label != "vet":
+                args = ["sh", "-c", 'go build -mod=readonly -o /tmp/gateway ./cmd/gateway && exec "$@"', "checks", *args]
             log = docker(*runner, *args)
             (output / (label + ".jsonl")).write_text(log)
             print("PASS: " + label, flush=True)

@@ -4,9 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"net"
-	"strconv"
 	"time"
 
 	"github.com/gomodule/redigo/redis"
@@ -27,10 +25,8 @@ type redisCache struct {
 }
 
 func newRedisCache(address string) (*redisCache, error) {
-	host, port, err := net.SplitHostPort(address)
-	n, portErr := strconv.Atoi(port)
-	if err != nil || host == "" || portErr != nil || n < 1 || n > 65535 {
-		return nil, errors.New("cache must be one host:port address")
+	if err := validateEndpoint(address); err != nil {
+		return nil, err
 	}
 	dialer := &net.Dialer{Timeout: cacheBudget, FallbackDelay: -1}
 	return &redisCache{pool: &redis.Pool{

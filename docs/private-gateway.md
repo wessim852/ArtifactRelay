@@ -4,14 +4,14 @@ Ticket 02 adds `cmd/gateway`. Build with the pinned Go 1.27.5 toolchain:
 
 ```sh
 rtk go build -o /tmp/artifactrelay-gateway ./cmd/gateway
-rtk proxy /tmp/artifactrelay-gateway http://origin:8080
+rtk proxy /tmp/artifactrelay-gateway /path/to/gateway.json
 ```
 
-The command validates one fixed HTTP origin before listening on port 8080. Deploy
-on the private Docker network without publishing this port. Versioned membership
-configuration belongs to the later cache-placement work.
+The command validates the origin and versioned membership configuration before
+listening on port 8080. See [Cache routing](routing.md) for the JSON format added
+in ticket 05. Deploy on the private Docker network without publishing this port.
 
-Ticket 04 adds the optional single-owner Redis argument; see
+Ticket 04 introduced the Redis cache behavior; see
 [Verified single-owner cache](private-cache.md) for behavior and reproduction.
 
 Candidates are read through a 1 MiB plus one detection-byte limit, then verified

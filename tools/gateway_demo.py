@@ -97,6 +97,9 @@ def demo(scenario=None, cache=False):
         evidence["before"] = snapshot()
         with tempfile.TemporaryDirectory(prefix=name + "-") as output:
             os.chmod(output, 0o755)
+            configuration = json.loads((root / "config/gateway.json").read_text())
+            configuration["members"] = [{"id": "cache", "endpoint": "redis:6379" if cache else "127.0.0.1:1"}]
+            (Path(output) / "gateway.json").write_text(json.dumps(configuration) + "\n")
             docker("run", "--rm", "--network", "none", "--read-only", "--memory", "1g", "--cpus", "2",
                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128",
                    "--user", f"{os.getuid()}:{os.getgid()}", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
@@ -121,13 +124,13 @@ def demo(scenario=None, cache=False):
                 docker("start", name + "-redis")
             for service, memory, cpu, command in [
                 ("origin", "128m", "0.25", ["serve", "/corpus"]),
-                ("gateway", "256m", "1", ["http://origin:8080"]),
+                ("gateway", "256m", "1", ["/gateway.json"]),
             ]:
                 binary = "fixtures" if service == "origin" else "gateway"
-                if cache and service == "gateway":
-                    command += ["redis:6379"]
                 container = name + "-" + service
                 mounts = ["--mount", f"type=bind,src={output}/{binary},dst=/app,readonly"]
+                if service == "gateway":
+                    mounts += ["--mount", f"type=bind,src={output}/gateway.json,dst=/gateway.json,readonly"]
                 if service == "origin":
                     mounts += ["--mount", f"type=bind,src={corpus},dst=/corpus,readonly"]
                 image, entrypoint = GO_IMAGE, "/app"

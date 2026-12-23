@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "algorithm_version": 1,
+  "membership_version": 1,
+  "origin": "http://origin:8080",
+  "limits": {"requests": 32, "origin_fetches": 4, "inbound_sockets": 64, "redis_sockets_per_node": 8},
+  "deadlines_ms": {"cache": 100, "origin": 2000, "request": 5000, "headers": 1000, "idle": 5000},
+  "members": [
+    {"id": "cache-a", "endpoint": "redis-a:6379"},
+    {"id": "cache-b", "endpoint": "redis-b:6379"},
+    {"id": "cache-c", "endpoint": "redis-c:6379"}
+  ]
+}

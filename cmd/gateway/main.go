@@ -7,25 +7,59 @@ import (
 )
 
 func run(args []string) error {
-	if len(args) < 1 || len(args) > 2 {
-		return fmt.Errorf("usage: gateway http://origin:8080 [cache-host:6379]")
+	if len(args) != 1 {
+		return fmt.Errorf("usage: gateway config.json")
 	}
-	g, err := newGateway(args[0])
+	file, err := os.Open(args[0])
 	if err != nil {
 		return err
 	}
-	if len(args) == 2 {
-		g.cache, err = newRedisCache(args[1])
-		if err != nil {
-			return err
-		}
-		defer g.cache.pool.Close()
+	c, err := loadConfiguration(file)
+	file.Close()
+	if err != nil {
+		return err
 	}
+	g, err := newConfiguredGateway(c)
+	if err != nil {
+		return err
+	}
+	defer g.closeCaches()
+	fmt.Fprintf(os.Stderr, "configuration_fingerprint=%s membership_version=%d\n", c.fingerprint(), c.MembershipVersion)
 	listener, err := net.Listen("tcp", ":8080")
 	if err != nil {
 		return err
 	}
 	return newServer(g).Serve(&boundedListener{Listener: listener, slots: make(chan struct{}, 64)})
+}
+
+func newConfiguredGateway(c configuration) (*gateway, error) {
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	r, err := newRing(c.Members)
+	if err != nil {
+		return nil, err
+	}
+	g, err := newGateway(c.Origin)
+	if err != nil {
+		return nil, err
+	}
+	g.ring, g.caches = r, make(map[string]*redisCache, len(c.Members))
+	for _, m := range c.Members {
+		cache, err := newRedisCache(m.Endpoint)
+		if err != nil {
+			g.closeCaches()
+			return nil, err
+		}
+		g.caches[m.ID] = cache
+	}
+	return g, nil
+}
+
+func (g *gateway) closeCaches() {
+	for _, cache := range g.caches {
+		cache.pool.Close()
+	}
 }
 
 func main() {

@@ -423,11 +423,16 @@ func cachedGateway(t *testing.T, address string, handler http.Handler) (*gateway
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.cache, err = newRedisCache(address)
+	cache, err := newRedisCache(address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { g.cache.pool.Close() })
+	g.ring, err = newRing([]member{{ID: "cache", Endpoint: address}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.caches = map[string]*redisCache{"cache": cache}
+	t.Cleanup(g.closeCaches)
 	server := httptest.NewServer(g)
 	t.Cleanup(server.Close)
 	return g, server.URL

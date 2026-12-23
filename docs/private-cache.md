@@ -1,18 +1,20 @@
 # Verified single-owner cache
 
-Ticket 04 adds an optional Redis address to the existing private gateway command:
+Ticket 04 introduced the Redis cache. Ticket 05 replaces the positional arguments
+with a strict JSON configuration; see [Cache routing](routing.md).
 
 ```sh
-rtk proxy /tmp/artifactrelay-gateway http://origin:8080 redis:6379
+rtk proxy /tmp/artifactrelay-gateway /path/to/gateway.json
 ```
 
-The origin-only invocation remains supported. The cache address is validated
-before listening; startup does not require Redis reachability. Deploy Redis
+For this one-owner demo, the harness generates a configuration containing one
+member. Configuration is validated before listening; startup does not require
+Redis reachability. Deploy Redis
 privately using `config/redis.conf`, a read-only root/configuration, no persistent
 volume or published port, and a 256 MiB/0.5 CPU container cap. The existing
 gateway profile remains 256 MiB/one CPU.
 
-The gateway issues one direct read-only `EVAL` to its one configured owner. The
+The gateway issues one direct read-only `EVAL` to the selected owner. The
 script checks `STRLEN` before `GET` atomically, returning no oversized bytes.
 An absent key differs from a present zero-byte value. Every returned candidate
 is verified before delivery. Wrong-type, corrupt, oversized, missing,

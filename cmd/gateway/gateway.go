@@ -18,7 +18,8 @@ import (
 const artifactLimit = 1 << 20
 
 type gateway struct {
-	cache    *redisCache
+	caches   map[string]*redisCache
+	ring     ring
 	origin   string
 	client   *http.Client
 	requests chan struct{}
@@ -58,14 +59,22 @@ func newGateway(rawOrigin string) (*gateway, error) {
 }
 
 func (g *gateway) retrieve(ctx context.Context, digest string) ([]byte, *retrievalError) {
-	if g.cache != nil {
-		if body, ok := g.cache.read(ctx, digest); ok {
+	var cache *redisCache
+	if len(g.ring) != 0 {
+		decoded, err := hex.DecodeString(digest)
+		if err != nil || len(decoded) != 32 {
+			return nil, &retrievalError{500, "internal_error"}
+		}
+		cache = g.caches[g.ring.owner([32]byte(decoded))]
+	}
+	if cache != nil {
+		if body, ok := cache.read(ctx, digest); ok {
 			return body, nil
 		}
 	}
 	body, failure := g.retrieveOrigin(ctx, digest)
-	if failure == nil && g.cache != nil {
-		g.cache.write(ctx, digest, body)
+	if failure == nil && cache != nil {
+		cache.write(ctx, digest, body)
 	}
 	return body, failure
 }
