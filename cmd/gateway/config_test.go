@@ -21,6 +21,7 @@ func TestConfigurationStrictStartup(t *testing.T) {
 		{"unknown", `"origin":`, `"typo":`},
 		{"nested-unknown", `"id": "cache-a"`, `"id": "cache-a", "weight": 2`},
 		{"case", `"origin":`, `"Origin":`},
+		{"unicode-field-alias", `"schema_version":`, `"ſchema_version":`},
 		{"duplicate", `"schema_version": 1,`, `"schema_version": 1, "schema_version": 1,`},
 		{"schema", `"schema_version": 1`, `"schema_version": 2`},
 		{"missing-schema", `"schema_version": 1,`, ``},

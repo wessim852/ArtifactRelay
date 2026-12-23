@@ -72,7 +72,7 @@ func checkJSON(d *json.Decoder) error {
 				return err
 			}
 			key, ok := token.(string)
-			if !ok || seen[key] || strings.ToLower(key) != key {
+			if !ok || seen[key] || strings.Trim(key, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
 				return fmt.Errorf("duplicate or invalid configuration field %q", token)
 			}
 			seen[key] = true

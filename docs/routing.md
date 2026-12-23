@@ -51,11 +51,11 @@ member is simulated; no fourth Redis container is deployed.
 
 ## Evidence from 2026-12-23
 
-- `artifacts/ticket05/artifactrelay-ticket05-7b63575752d0/`: focused race checks
+- `artifacts/ticket05/artifactrelay-ticket05-befafedc3647/`: final focused race checks
   repeated three times, stopped-owner checks repeated three times, `go vet` and
   the full race suite passed, with zero skipped or failing tests. Commands and
   successful cleanup are retained in `commands.json`.
-- The full-suite JSON contains 457 pass events including package results.
+- The full-suite JSON contains 458 pass events including three package results.
   The independent oracle and binary startup checks agreed on the sample routing
   fingerprint and the empty/hello/world owners. All three cold/warm owner paths
   passed through two gateway instances; a real stopped owner preserved fallback.
@@ -66,6 +66,12 @@ member is simulated; no fourth Redis container is deployed.
 - `artifacts/ticket04/artifactrelay-gateway-90b03c546aa5.json`: the existing
   one-owner private binary demo passed after migration to JSON startup, with
   independently checked origin work, Redis commands and cleanup.
+- Standards review found no issues. Spec review found that Go's JSON decoder
+  accepted a Unicode long-s alias for an ASCII field name; an ASCII field-name
+  check fixes it. The regression failed before the fix and passed three times
+  in the final focused race checks. Review confirmed the correction.
+- `artifacts/ticket03/artifactrelay-gateway-89a9f5c904cf.json`: the existing private
+  origin-absence fault demo passed after JSON startup migration and cleaned up.
 
 These are local functional/race results, not hosted CI, production benchmarks or
 the later live three-to-two-to-three maintenance campaign from ticket 12.
