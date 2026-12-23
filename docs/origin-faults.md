@@ -75,7 +75,7 @@ ranged from 0.000772 to 0.011140 seconds. Maximum charged memory peaks were
 30,416,896 bytes for the capped Python fault origin and 12,861,440 bytes for the
 gateway. These are isolated functional observations, not load-test limits.
 
-`full-suite.jsonl` and `full-suite-commands.json` record 401 passing test/subtest
+`full-suite.jsonl` and `full-suite-commands.json` record 403 passing test/subtest
 events, zero failures/skips, using pinned Go 1.27.5 and a new disposable capped
 Redis instance. `go vet ./...` passed and Redis/network cleanup completed.
 The final normal demo, recorded at
@@ -91,3 +91,16 @@ attempt, and `race-cgo.json` records the explicitly enabled attempt failing to
 build because the pinned image has no `gcc`. Neither is a passing race check or
 a failing runtime test. Performance and sustained-overload campaigns remain
 separate tickets.
+
+The independent specification review identified missing isolated acquisition and
+verification-boundary deadline coverage. Follow-up tests add a 900 ms pause
+before delegating the real native dial plus a 1,300 ms origin header delay, and
+wrap a real origin body with a synthetic pause after complete input at EOF until
+the origin deadline expires. The latter proves a valid, fully read candidate
+cannot become success after verification; it does not measure CPU hash preemption.
+Both returned only timeout JSON at approximately two seconds. Their initial run
+failed because the reused raw test client had a one-second read deadline;
+`deadline-review-fix.json` preserves it and `deadline-review-fix-final.json`
+records both passing with an explicitly bounded three-second HTTP test client.
+The full suite and vet were rerun after this review fix with a new disposable
+Redis instance; the final results above include both tests.

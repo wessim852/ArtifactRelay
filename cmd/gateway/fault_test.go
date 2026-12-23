@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -112,4 +113,81 @@ func TestGatewayOriginBudgetAcrossPhases(t *testing.T) {
 			t.Logf("elapsed=%s budget=%s epsilon=%s", elapsed, budget, epsilon)
 		})
 	}
+}
+
+func TestGatewayOriginBudgetIncludesAcquisition(t *testing.T) {
+	origin := rawOrigin(t, func(c net.Conn) {
+		time.Sleep(1300 * time.Millisecond)
+		io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+	})
+	g, err := newGateway(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := g.client.Transport.(*http.Transport)
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		select {
+		case <-time.After(900 * time.Millisecond):
+			return dial(ctx, network, address)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	elapsed := checkGatewayOriginTimeout(t, g)
+	t.Logf("acquisition_delay=900ms origin_header_delay=1300ms elapsed=%s", elapsed)
+}
+
+type verificationDeadlineTransport struct{ base http.RoundTripper }
+
+func (t verificationDeadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(r)
+	if err == nil {
+		response.Body = &verificationDeadlineBody{response.Body, r.Context()}
+	}
+	return response, err
+}
+
+type verificationDeadlineBody struct {
+	io.ReadCloser
+	ctx context.Context
+}
+
+func (b *verificationDeadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		// Model descheduling after complete input, before verification can finish.
+		<-b.ctx.Done()
+	}
+	return n, err
+}
+
+func TestGatewayRejectsVerifiedCandidateAfterOriginDeadline(t *testing.T) {
+	origin := rawOrigin(t, func(c net.Conn) { io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello") })
+	g, err := newGateway(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.client.Transport = verificationDeadlineTransport{g.client.Transport}
+	elapsed := checkGatewayOriginTimeout(t, g)
+	t.Logf("complete valid candidate held at EOF until origin deadline; elapsed=%s", elapsed)
+}
+
+func checkGatewayOriginTimeout(t *testing.T, g *gateway) time.Duration {
+	t.Helper()
+	server := httptest.NewServer(g)
+	defer server.Close()
+	start := time.Now()
+	client := &http.Client{Timeout: 3 * time.Second}
+	response, err := client.Get(server.URL + "/artifacts/" + helloDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	elapsed := time.Since(start)
+	if err != nil || response.StatusCode != 504 || string(body) != "{\"error\":\"retrieval_timeout\"}\n" || elapsed < 1800*time.Millisecond || elapsed > 2200*time.Millisecond {
+		t.Fatalf("status=%d body=%q elapsed=%s err=%v", response.StatusCode, body, elapsed, err)
+	}
+	return elapsed
 }
