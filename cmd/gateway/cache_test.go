@@ -274,7 +274,7 @@ func TestGatewayCacheCapacityIncludesIdleSockets(t *testing.T) {
 	}
 	proxy, eight, accepts, unblock := heldRedisReplies(t, address)
 	var attempts atomic.Int32
-	_, base := cachedGateway(t, proxy, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	g, base := cachedGateway(t, proxy, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		attempts.Add(1)
 		io.WriteString(w, "hello")
 	}))
@@ -314,45 +314,74 @@ func TestGatewayCacheCapacityIncludesIdleSockets(t *testing.T) {
 	if accepts.Load() != 8 || attempts.Load() != 1 {
 		t.Fatalf("idle sockets escaped cap: dials=%d origin=%d", accepts.Load(), attempts.Load())
 	}
+	waitForRequests(t, g, 0)
+	stats := g.caches["cache"].pool.Stats()
+	if stats.ActiveCount != 8 || stats.IdleCount != 8 {
+		t.Fatalf("pool did not settle to eight bounded idle sockets: %+v", stats)
+	}
 }
 
 func TestGatewayCacheStallBudget(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var connections sync.WaitGroup
-	var accepts atomic.Int32
-	defer func() { listener.Close(); connections.Wait() }()
-	connections.Go(func() {
-		for {
-			conn, err := listener.Accept()
+	for _, acquisitionDelay := range []time.Duration{0, 60 * time.Millisecond} {
+		t.Run(acquisitionDelay.String(), func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
-				return
+				t.Fatal(err)
 			}
-			accepts.Add(1)
+			var connections sync.WaitGroup
+			var accepts atomic.Int32
+			defer func() { listener.Close(); connections.Wait() }()
 			connections.Go(func() {
-				defer conn.Close()
-				io.Copy(io.Discard, conn)
+				for {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					accepts.Add(1)
+					connections.Go(func() {
+						defer conn.Close()
+						io.Copy(io.Discard, conn)
+					})
+				}
 			})
-		}
-	})
-	var attempts atomic.Int32
-	_, base := cachedGateway(t, listener.Addr().String(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		attempts.Add(1)
-		io.WriteString(w, "hello")
-	}))
-	start := time.Now()
-	cacheRequest(t, base, helloDigest, []byte("hello"))
-	elapsed := time.Since(start)
-	// Independent 100 ms read and refill budgets, plus the specified observation epsilon.
-	if elapsed < 180*time.Millisecond || elapsed > 300*time.Millisecond || attempts.Load() != 1 || accepts.Load() != 2 {
-		t.Fatalf("stall elapsed=%s origin=%d sockets=%d", elapsed, attempts.Load(), accepts.Load())
+			var attempts atomic.Int32
+			originStarted := make(chan time.Time, 1)
+			g, base := cachedGateway(t, listener.Addr().String(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				attempts.Add(1)
+				originStarted <- time.Now()
+				io.WriteString(w, "hello")
+			}))
+			if acquisitionDelay != 0 {
+				cache := g.caches["cache"]
+				dial := cache.pool.DialContext
+				// Synthetic scheduling delay includes acquisition in the native Redis I/O budget.
+				cache.pool.DialContext = func(ctx context.Context) (redis.Conn, error) {
+					timer := time.NewTimer(acquisitionDelay)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+					return dial(ctx)
+				}
+			}
+			start := time.Now()
+			cacheRequest(t, base, helloDigest, []byte("hello"))
+			elapsed := time.Since(start)
+			readElapsed := (<-originStarted).Sub(start)
+			if readElapsed < 50*time.Millisecond || readElapsed > 150*time.Millisecond {
+				t.Fatalf("isolated cache read budget elapsed=%s want=100ms +/-50ms", readElapsed)
+			}
+			// Independent 100 ms read and refill budgets, plus the specified observation epsilon.
+			if elapsed < 180*time.Millisecond || elapsed > 300*time.Millisecond || attempts.Load() != 1 || accepts.Load() != 2 {
+				t.Fatalf("stall elapsed=%s origin=%d sockets=%d", elapsed, attempts.Load(), accepts.Load())
+			}
+			t.Logf("isolated read=%s; stalled read + failed refill elapsed=%s; local sockets closed", readElapsed, elapsed)
+			listener.Close()
+		})
 	}
-	t.Logf("stalled read + failed refill elapsed=%s; local sockets closed", elapsed)
-	listener.Close()
 }
-
 func TestGatewayCacheAbandonmentKeepsIndependentBudget(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

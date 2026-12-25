@@ -60,11 +60,11 @@ def probe():
     print(json.dumps({"verified_artifacts": len(manifest["artifacts"]), "http_attempts": attempts}))
 
 
-def demo(scenario=None, cache=False):
+def demo(scenario=None, cache=False, overload=False):
     root = Path(__file__).resolve().parents[1]
     corpus = root / "artifacts/fixtures/corpus"
     name = "artifactrelay-gateway-" + uuid.uuid4().hex[:12]
-    ticket = "ticket04" if cache else "ticket03" if scenario is not None else "ticket02"
+    ticket = "ticket07" if overload else "ticket04" if cache else "ticket03" if scenario is not None else "ticket02"
     evidence_dir = root / "artifacts" / ticket
     evidence_dir.mkdir(parents=True, exist_ok=True)
     evidence_path = evidence_dir / (name + ".json")
@@ -134,10 +134,10 @@ def demo(scenario=None, cache=False):
                 if service == "origin":
                     mounts += ["--mount", f"type=bind,src={corpus},dst=/corpus,readonly"]
                 image, entrypoint = GO_IMAGE, "/app"
-                if service == "origin" and (scenario is not None or cache):
+                if service == "origin" and (scenario is not None or cache or overload):
                     image, entrypoint = CLIENT_IMAGE, "python"
                     mounts += ["--mount", f"type=bind,src={Path(__file__).parent.resolve()},dst=/tools,readonly"]
-                    command = ["/tools/cache_demo.py", "serve"] if cache else ["/tools/origin_faults.py", "serve", scenario]
+                    command = ["/tools/overload_checks.py", "serve"] if overload else ["/tools/cache_demo.py", "serve"] if cache else ["/tools/origin_faults.py", "serve", scenario]
                 docker("create", "--name", container, "--network", name, "--network-alias", service,
                        "--read-only", "--memory", memory, "--memory-swap", memory, "--cpus", cpu,
                        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64",
@@ -153,7 +153,7 @@ def demo(scenario=None, cache=False):
                 "--user", f"{os.getuid()}:{os.getgid()}",
                 "--mount", f"type=bind,src={Path(__file__).parent.resolve()},dst=/tools,readonly",
                 "--mount", f"type=bind,src={corpus},dst=/corpus,readonly",
-                CLIENT_IMAGE, "python", "/tools/cache_demo.py" if cache else "/tools/origin_faults.py" if scenario is not None else "/tools/gateway_demo.py",
+                CLIENT_IMAGE, "python", "/tools/overload_checks.py" if overload else "/tools/cache_demo.py" if cache else "/tools/origin_faults.py" if scenario is not None else "/tools/gateway_demo.py",
                 "probe", *([scenario] if scenario is not None else [])))
             if cache:
                 evidence["origin_events"] = [json.loads(line) for line in docker("logs", name + "-origin").splitlines()]
@@ -174,6 +174,9 @@ def demo(scenario=None, cache=False):
                 assert len({entry["peer"] for entry in attempts}) == expected, "origin connection reused"
                 assert len(closed) == expected, "fault origin has unfinished connections"
                 assert all(entry["request"].startswith("GET /artifacts/") for entry in attempts), "unexpected redirect/replay"
+            if overload:
+                evidence["gateway_process"] = docker("exec", name + "-gateway", "cat", "/proc/1/status")
+                evidence["gateway_memory_current"] = int(docker("exec", name + "-gateway", "cat", "/sys/fs/cgroup/memory.current"))
             evidence["containers"] = {}
             profiles = [("origin", 128 << 20, 250000000), ("gateway", 256 << 20, 1000000000)]
             if cache:
@@ -218,7 +221,7 @@ def demo(scenario=None, cache=False):
         print(evidence_path)
         if errors:
             raise RuntimeError("scenario finalization failed: " + "; ".join(errors))
-    print("PASS: " + ("cold retrieval and verified Redis hit" if cache else "fault " + scenario if scenario is not None else "262 verified artifacts") +
+    print("PASS: " + ("bounded failure campaign" if overload else "cold retrieval and verified Redis hit" if cache else "fault " + scenario if scenario is not None else "262 verified artifacts") +
           "; private resource caps, unchanged fixtures and cleanup checked")
 
 

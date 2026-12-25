@@ -54,8 +54,9 @@ func TestGatewayOriginCapacityAndCleanup(t *testing.T) {
 			t.Fatal("origin request did not start")
 		}
 	}
+	start := time.Now()
 	response, body := rawRequest(t, server.Listener.Addr().String(), "GET /artifacts/"+helloDigest+" HTTP/1.1\r\nHost: gateway\r\nConnection: close\r\n\r\n", "GET")
-	if response.StatusCode != 503 || string(body) != "{\"error\":\"overloaded\"}\n" || attempts.Load() != 4 {
+	if response.StatusCode != 503 || string(body) != "{\"error\":\"overloaded\"}\n" || attempts.Load() != 4 || time.Since(start) > 250*time.Millisecond {
 		t.Fatalf("status=%d body=%q attempts=%d", response.StatusCode, body, attempts.Load())
 	}
 	// Abandonment releases the client slot, but shared origin work stays bounded and active.
@@ -120,7 +121,7 @@ func TestGatewayOriginDeadline(t *testing.T) {
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	elapsed := time.Since(start)
-	if err != nil || response.StatusCode != 504 || string(body) != "{\"error\":\"retrieval_timeout\"}\n" || elapsed < 1800*time.Millisecond || elapsed > 3*time.Second {
+	if err != nil || response.StatusCode != 504 || string(body) != "{\"error\":\"retrieval_timeout\"}\n" || elapsed < 1800*time.Millisecond || elapsed > 2200*time.Millisecond {
 		t.Fatalf("status=%d body=%q err=%v elapsed=%s", response.StatusCode, body, err, elapsed)
 	}
 	t.Logf("origin stalled-body timeout: %s", elapsed)
@@ -151,16 +152,22 @@ func TestGatewayNativeSocketAndHeaderLimits(t *testing.T) {
 	}
 	server := newServer(g)
 	accepted := make(chan struct{}, 64)
+	idle := make(chan struct{}, 32)
+	closed := make(chan struct{}, 64)
 	server.ConnState = func(_ net.Conn, state http.ConnState) {
 		if state == http.StateNew {
 			accepted <- struct{}{}
+		} else if state == http.StateIdle {
+			idle <- struct{}{}
+		} else if state == http.StateClosed {
+			closed <- struct{}{}
 		}
 	}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(&boundedListener{Listener: listener, slots: make(chan struct{}, 64)}) }()
 	defer func() { server.Close(); <-done }()
 	var clients []net.Conn
-	for range 64 {
+	for i := range 64 {
 		conn, err := net.Dial("tcp", listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)
@@ -172,16 +179,33 @@ func TestGatewayNativeSocketAndHeaderLimits(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("accepted socket not observed")
 		}
+		if i < 32 {
+			io.WriteString(conn, "GET /unknown HTTP/1.1\r\nHost: gateway\r\n\r\n")
+			response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil || response.StatusCode != 404 {
+				t.Fatalf("keep-alive response: %v %v", response, err)
+			}
+			io.Copy(io.Discard, response.Body)
+			response.Body.Close()
+			select {
+			case <-idle:
+			case <-time.After(time.Second):
+				t.Fatal("idle socket not observed")
+			}
+		} else {
+			io.WriteString(conn, "GET /artifacts/")
+		}
 	}
+	start := time.Now()
 	conn, err := net.Dial("tcp", listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	conn.SetReadDeadline(start.Add(250 * time.Millisecond))
 	var b [1]byte
 	n, err := conn.Read(b[:])
 	conn.Close()
-	if n != 0 || err == nil {
+	if n != 0 || err == nil || time.Since(start) > 250*time.Millisecond {
 		t.Fatal("65th socket was not closed")
 	}
 	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
@@ -190,8 +214,13 @@ func TestGatewayNativeSocketAndHeaderLimits(t *testing.T) {
 	for _, client := range clients {
 		client.Close()
 	}
-	// The one-second native header timeout releases all idle header sockets.
-	time.Sleep(20 * time.Millisecond)
+	for range 64 {
+		select {
+		case <-closed:
+		case <-time.After(time.Second):
+			t.Fatal("closed inbound socket retained capacity")
+		}
+	}
 	for _, size := range []int{512, 8192, 12288, 16384} {
 		prefix := "GET /unknown HTTP/1.1\r\nHost: gateway\r\nConnection: close\r\nX-Pad: "
 		wire := prefix + strings.Repeat("x", size-len(prefix)-4) + "\r\n\r\n"
@@ -218,7 +247,9 @@ func (l smallWriteListener) Accept() (net.Conn, error) {
 }
 
 func TestGatewayRequestAdmissionHeldThroughDelivery(t *testing.T) {
+	var attempts atomic.Int32
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
 		io.WriteString(w, strings.Repeat("x", 1<<20))
 	}))
 	defer origin.Close()
@@ -246,8 +277,10 @@ func TestGatewayRequestAdmissionHeldThroughDelivery(t *testing.T) {
 		}
 		// Leave every body unread to hold the admitted slot through delivery.
 	}
+	before := attempts.Load()
+	start := time.Now()
 	response, body := rawRequest(t, address, request, "GET")
-	if response.StatusCode != 503 || string(body) != "{\"error\":\"overloaded\"}\n" {
+	if response.StatusCode != 503 || string(body) != "{\"error\":\"overloaded\"}\n" || time.Since(start) > 250*time.Millisecond || attempts.Load() != before {
 		t.Fatalf("33rd admitted request: status=%d body=%q", response.StatusCode, body)
 	}
 	t.Log("32 slow deliveries held their slots; request 33 rejected immediately")

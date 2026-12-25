@@ -1,4 +1,4 @@
-"""Run ticket04 integration/race checks and the full suite against owned Redis."""
+"""Run cache, routing or overload race checks against owned Redis."""
 import json
 import os
 from pathlib import Path
@@ -9,9 +9,9 @@ from cache_demo import REDIS_IMAGE
 from origin_demo import GO_IMAGE
 
 
-def main(routing=False, full=True):
+def main(routing=False, full=True, overload=False):
     root = Path(__file__).resolve().parents[1]
-    ticket = "ticket05" if routing else "ticket04"
+    ticket = "ticket07" if overload else "ticket05" if routing else "ticket04"
     name = "artifactrelay-" + ticket + "-" + uuid.uuid4().hex[:12]
     output = root / "artifacts" / ticket / name
     output.mkdir(parents=True)
@@ -56,9 +56,12 @@ def main(routing=False, full=True):
                        "--env", "ARTIFACTRELAY_GATEWAY_BIN=/tmp/gateway"]
         runner += [GO_IMAGE]
         checks = [
-            ("focused", ["go", "test", "-mod=readonly", "-race", "-json", "./cmd/gateway", "-run",
+            ("focused", ["go", "test", "-mod=readonly", "-race", "-json", "-p=1", "./cmd/gateway",
+                         *(["./tools/feasibility"] if overload else []), "-run",
+                         "TestGatewayOrigin|TestGatewayNative|TestGatewayRequestAdmission|TestGatewaySlowClient|TestGatewayOverload|TestGatewayCache|TestSharedRetrieval|TestGatewayShared|TestRedis|TestNative|TestDeclared" if overload else
                          "TestRing|TestConfiguration|TestRouting|TestGatewayCache|TestCacheConfiguration" if routing else
-                         "TestGatewayCache|TestCacheConfiguration", "-count=3", "-timeout=40s"]),
+                         "TestGatewayCache|TestCacheConfiguration", "-count=1" if overload else "-count=3",
+                         "-timeout=120s" if overload else "-timeout=40s"]),
             ("vet", ["go", "vet", "-mod=readonly", "./..."]),
         ]
         if full:

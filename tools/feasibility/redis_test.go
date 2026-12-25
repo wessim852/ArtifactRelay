@@ -224,19 +224,30 @@ func TestRedisPoolDoesNotWaitAtCapacity(t *testing.T) {
 }
 
 func TestRedisCancellationClosesLocalConnection(t *testing.T) {
-	conn := redisConn(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	_, err := redis.DoContext(conn, ctx, "BLPOP", "artifactrelay:day1:never-written", 0)
-	elapsed := time.Since(start)
-	if err == nil || elapsed > 150*time.Millisecond {
-		t.Fatalf("cancellation error=%v elapsed=%s", err, elapsed)
+	for _, parentBudget := range []time.Duration{time.Second, 80 * time.Millisecond} {
+		t.Run(parentBudget.String(), func(t *testing.T) {
+			parent, cancelParent := context.WithTimeout(context.Background(), parentBudget)
+			defer cancelParent()
+			ctx, cancel := context.WithTimeout(parent, 100*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			conn, err := redisDial(ctx, redisAddress(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_, err = redis.DoContext(conn, ctx, "BLPOP", "artifactrelay:day1:never-written", 0)
+			elapsed := time.Since(start)
+			budget := min(parentBudget, 100*time.Millisecond)
+			if err == nil || elapsed < budget-50*time.Millisecond || elapsed > budget+50*time.Millisecond {
+				t.Fatalf("cancellation error=%v elapsed=%s budget=%s epsilon=50ms", err, elapsed, budget)
+			}
+			if conn.Err() == nil {
+				t.Fatal("canceled connection remained usable")
+			}
+			t.Logf("dial+I/O local_cancel_elapsed=%s budget=%s error=%v", elapsed, budget, err)
+		})
 	}
-	if conn.Err() == nil {
-		t.Fatal("canceled connection remained usable")
-	}
-	t.Logf("local_cancel_elapsed=%s error=%v", elapsed, err)
 }
 
 func TestRedisConcurrentPoolBoundsActualSockets(t *testing.T) {
