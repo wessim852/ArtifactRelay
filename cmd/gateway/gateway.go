@@ -24,6 +24,7 @@ type gateway struct {
 	client   *http.Client
 	requests chan struct{}
 	fetches  chan struct{}
+	shared   sharedRetrievals
 }
 
 type retrievalError struct {
@@ -59,6 +60,14 @@ func newGateway(rawOrigin string) (*gateway, error) {
 }
 
 func (g *gateway) retrieve(ctx context.Context, digest string) ([]byte, *retrievalError) {
+	retrieval, failure := g.shared.start(digest, g.retrieveArtifact)
+	if failure != nil {
+		return nil, failure
+	}
+	return retrieval.wait(ctx)
+}
+
+func (g *gateway) retrieveArtifact(ctx context.Context, digest string) ([]byte, *retrievalError) {
 	var cache *redisCache
 	if len(g.ring) != 0 {
 		decoded, err := hex.DecodeString(digest)

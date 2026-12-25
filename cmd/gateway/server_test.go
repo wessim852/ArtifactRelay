@@ -27,7 +27,12 @@ func TestGatewayOriginCapacityAndCleanup(t *testing.T) {
 		}
 	}))
 	defer origin.Close()
-	defer close(release)
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
 	g, err := newGateway(origin.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -35,14 +40,14 @@ func TestGatewayOriginCapacityAndCleanup(t *testing.T) {
 	server := httptest.NewServer(g)
 	defer server.Close()
 	var clients []net.Conn
-	for range 4 {
+	for i := range 4 {
 		conn, err := net.Dial("tcp", server.Listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
 		clients = append(clients, conn)
 		defer conn.Close()
-		io.WriteString(conn, "GET /artifacts/"+helloDigest+" HTTP/1.1\r\nHost: gateway\r\nConnection: close\r\n\r\n")
+		io.WriteString(conn, fmt.Sprintf("GET /artifacts/%064x HTTP/1.1\r\nHost: gateway\r\nConnection: close\r\n\r\n", i))
 		select {
 		case <-started:
 		case <-time.After(time.Second):
@@ -53,26 +58,44 @@ func TestGatewayOriginCapacityAndCleanup(t *testing.T) {
 	if response.StatusCode != 503 || string(body) != "{\"error\":\"overloaded\"}\n" || attempts.Load() != 4 {
 		t.Fatalf("status=%d body=%q attempts=%d", response.StatusCode, body, attempts.Load())
 	}
-	// A disconnected client must release its origin capacity without waiting two seconds.
+	// Abandonment releases the client slot, but shared origin work stays bounded and active.
 	clients[0].Close()
-	deadline := time.Now().Add(time.Second)
-	for {
-		conn, err := net.Dial("tcp", server.Listener.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.WriteString(conn, "GET /artifacts/"+helloDigest+" HTTP/1.1\r\nHost: gateway\r\nConnection: close\r\n\r\n")
-		select {
-		case <-started:
-			conn.Close()
-			return
-		case <-time.After(10 * time.Millisecond):
-			conn.Close()
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("origin permit not released after disconnect")
-		}
+	waitForRequests(t, g, 3)
+	response, body = rawRequest(t, server.Listener.Addr().String(), "GET /artifacts/"+helloDigest+" HTTP/1.1\r\nHost: gateway\r\nConnection: close\r\n\r\n", "GET")
+	if response.StatusCode != 503 || attempts.Load() != 4 {
+		t.Fatalf("abandoned origin work released early: status=%d body=%q attempts=%d", response.StatusCode, body, attempts.Load())
 	}
+	release <- struct{}{}
+	deadline := time.Now().Add(time.Second)
+	for len(g.fetches) != 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("origin permit not released on completion: active=%d", len(g.fetches))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// A fresh digest can now use the released slot and still verifies normally.
+	result := make(chan struct{})
+	go func() {
+		defer close(result)
+		response, err := http.Get(server.URL + "/artifacts/" + helloDigest)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != 200 || string(body) != "hello" {
+			t.Errorf("released capacity: status=%d body=%q err=%v", response.StatusCode, body, err)
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("released origin capacity was not reusable")
+	}
+	close(release)
+	released = true
+	<-result
 }
 
 func TestGatewayOriginDeadline(t *testing.T) {

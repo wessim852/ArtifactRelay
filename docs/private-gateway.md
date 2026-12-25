@@ -14,6 +14,9 @@ in ticket 05. Deploy on the private Docker network without publishing this port.
 Ticket 04 introduced the Redis cache behavior; see
 [Verified single-owner cache](private-cache.md) for behavior and reproduction.
 
+Ticket 06 adds [independent shared retrievals](shared-retrievals.md), so overlapping
+requests for one digest share work within this gateway.
+
 Candidates are read through a 1 MiB plus one detection-byte limit, then verified
 with standard-library SHA-256 before any success headers or artifact bytes are
 sent. Declared length never determines allocation. Empty artifacts return 200

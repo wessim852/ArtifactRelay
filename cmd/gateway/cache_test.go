@@ -263,6 +263,15 @@ func TestGatewayCacheCapacityIncludesIdleSockets(t *testing.T) {
 	address, observer := cachePeer(t)
 	cacheCommand(t, observer, "SET", helloDigest, "hello")
 	t.Cleanup(func() { cacheCommand(t, observer, "DEL", helloDigest) })
+	var digests []string
+	for i := range 8 {
+		body := "cache capacity " + strconv.Itoa(i)
+		sum := sha256.Sum256([]byte(body))
+		digest := hex.EncodeToString(sum[:])
+		digests = append(digests, digest)
+		cacheCommand(t, observer, "SET", digest, body)
+		t.Cleanup(func() { cacheCommand(t, observer, "DEL", digest) })
+	}
 	proxy, eight, accepts, unblock := heldRedisReplies(t, address)
 	var attempts atomic.Int32
 	_, base := cachedGateway(t, proxy, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -270,9 +279,9 @@ func TestGatewayCacheCapacityIncludesIdleSockets(t *testing.T) {
 		io.WriteString(w, "hello")
 	}))
 	var requests sync.WaitGroup
-	for i := 0; i < 8; i++ {
+	for _, digest := range digests {
 		requests.Go(func() {
-			response, err := http.Get(base + "/artifacts/" + helloDigest)
+			response, err := http.Get(base + "/artifacts/" + digest)
 			if err != nil {
 				t.Error(err)
 				return
@@ -344,7 +353,7 @@ func TestGatewayCacheStallBudget(t *testing.T) {
 	listener.Close()
 }
 
-func TestGatewayCacheClientCancellationClosesLocalSocket(t *testing.T) {
+func TestGatewayCacheAbandonmentKeepsIndependentBudget(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -393,16 +402,23 @@ func TestGatewayCacheClientCancellationClosesLocalSocket(t *testing.T) {
 		t.Fatal("cache command was not observed")
 	}
 	cancel()
+	if err := <-requestDone; err == nil {
+		t.Fatal("client did not cancel")
+	}
 	select {
 	case err := <-peerClosed:
 		if err != nil {
 			t.Fatal(err)
 		}
 	case <-time.After(150 * time.Millisecond):
-		t.Fatal("cancellation did not close local Redis I/O")
+		t.Fatal("independent cache deadline did not close local Redis I/O")
 	}
-	if err := <-requestDone; err == nil || attempts.Load() != 0 {
-		t.Fatalf("client error=%v origin attempts=%d", err, attempts.Load())
+	deadline := time.Now().Add(time.Second)
+	for attempts.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if attempts.Load() != 1 {
+		t.Fatalf("abandoned retrieval must still perform its bounded fallback: origin attempts=%d", attempts.Load())
 	}
 }
 
