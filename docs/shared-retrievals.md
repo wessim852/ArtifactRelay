@@ -42,7 +42,9 @@ callers, and verify remaining responses. They also check immediate request
 rejection and origin permit reuse. The approved component seam holds 32 distinct
 retrievals independently of lower dependency caps; it checks abandonment,
 joining at capacity, deadline expiry, fresh attempts after success/failure,
-simultaneous ready completion/cancellation and panic cleanup.
+and simultaneous ready completion/cancellation. The HTTP test additionally
+injects a synthetic transport panic after the controlled origin reply and checks
+sanitized errors for all waiters followed by a successful fresh attempt.
 
 The cache-capacity test uses eight distinct digests so coalescing cannot hide the
 Redis socket bound. Run it against a disposable Redis configured with

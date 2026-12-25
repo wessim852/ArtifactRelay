@@ -14,7 +14,7 @@ import (
 )
 
 func TestGatewaySharedOverlapAndCancellation(t *testing.T) {
-	for _, scenario := range []string{"initiator", "waiter", "all"} {
+	for _, scenario := range []string{"initiator", "waiter", "all", "panic"} {
 		t.Run(scenario, func(t *testing.T) {
 			started := make(chan struct{}, 64)
 			aborted := make(chan struct{}, 64)
@@ -35,6 +35,10 @@ func TestGatewaySharedOverlapAndCancellation(t *testing.T) {
 			g, err := newGateway(origin.URL)
 			if err != nil {
 				t.Fatal(err)
+			}
+			transport := g.client.Transport
+			if scenario == "panic" {
+				g.client.Transport = panicAfterOriginTransport{transport}
 			}
 			server := httptest.NewServer(g)
 			defer server.Close()
@@ -94,13 +98,25 @@ func TestGatewaySharedOverlapAndCancellation(t *testing.T) {
 				}
 				body, err := io.ReadAll(response.Body)
 				response.Body.Close()
-				if err != nil || response.StatusCode != 200 || string(body) != "hello" {
+				status, expected := 200, "hello"
+				if scenario == "panic" {
+					status, expected = 500, "{\"error\":\"internal_error\"}\n"
+				}
+				if err != nil || response.StatusCode != status || string(body) != expected {
 					t.Fatalf("status=%d body=%q err=%v", response.StatusCode, body, err)
 				}
 			}
 			waitForRequests(t, g, 0)
 			if attempts.Load() != 1 || len(g.fetches) != 0 {
 				t.Fatalf("origin attempts=%d active fetches=%d", attempts.Load(), len(g.fetches))
+			}
+			if scenario == "panic" {
+				g.client.Transport = transport
+				release <- struct{}{}
+				cacheRequest(t, server.URL, helloDigest, []byte("hello"))
+				if attempts.Load() != 2 {
+					t.Fatalf("panic recovery retained completed work: attempts=%d", attempts.Load())
+				}
 			}
 			t.Logf("32 admitted overlapping requests; cancellation=%s; origin attempts=1", scenario)
 		})
@@ -251,40 +267,15 @@ func TestSharedRetrievalDeadlineAndCompletionRaces(t *testing.T) {
 	}
 }
 
-func TestSharedRetrievalOverlappingPanicAndRecovery(t *testing.T) {
-	var shared sharedRetrievals
-	release := make(chan struct{})
-	var attempts atomic.Int32
-	load := func(context.Context, string) ([]byte, *retrievalError) {
-		attempts.Add(1)
-		<-release
-		panic("private details")
+type panicAfterOriginTransport struct{ base http.RoundTripper }
+
+func (t panicAfterOriginTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(r)
+	if err != nil {
+		return response, err
 	}
-	var calls []*sharedRetrieval
-	for range 32 {
-		call, failure := shared.start("same", load)
-		if failure != nil {
-			t.Fatal(failure)
-		}
-		calls = append(calls, call)
-	}
-	close(release)
-	for _, call := range calls {
-		body, failure := call.wait(context.Background())
-		if body != nil || failure == nil || *failure != (retrievalError{500, "internal_error"}) {
-			t.Fatalf("panic result: body=%q failure=%v", body, failure)
-		}
-	}
-	if attempts.Load() != 1 {
-		t.Fatalf("overlapping retrievals ran %d times", attempts.Load())
-	}
-	fresh, failure := shared.start("same", func(context.Context, string) ([]byte, *retrievalError) { return []byte("hello"), nil })
-	if failure != nil {
-		t.Fatal(failure)
-	}
-	if body, failure := fresh.wait(context.Background()); failure != nil || string(body) != "hello" {
-		t.Fatalf("panic retained registry entry: body=%q failure=%v", body, failure)
-	}
+	response.Body.Close()
+	panic("private details")
 }
 
 func TestGatewaySharedRetrievalSurvivesInitiatorCancellation(t *testing.T) {
