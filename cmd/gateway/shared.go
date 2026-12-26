@@ -35,6 +35,7 @@ func (s *sharedRetrievals) startLocked(digest string, load func(context.Context,
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	retrieval := &sharedRetrieval{done: make(chan struct{}), cancel: cancel}
 	s.active[digest] = retrieval
+	observe("shared+", digest, "")
 	s.work.Add(1)
 	go func() {
 		defer s.work.Done()
@@ -49,6 +50,7 @@ func (s *sharedRetrievals) startLocked(digest string, load func(context.Context,
 			cancel()
 			s.mu.Lock()
 			delete(s.active, digest)
+			observe("shared-", digest, "")
 			close(retrieval.done)
 			s.mu.Unlock()
 		}()

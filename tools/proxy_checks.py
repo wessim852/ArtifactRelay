@@ -2,6 +2,7 @@
 import os
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import http.client
 import json
 from pathlib import Path
@@ -16,6 +17,30 @@ from origin_demo import GO_IMAGE
 from origin_demo import CLIENT_IMAGE
 
 
+class Sockets:
+    def __init__(self, limit):
+        self.limit = limit
+        self.lock = threading.Lock()
+        self.active = self.peak = 0
+
+    @contextmanager
+    def reserve(self, count=1):
+        with self.lock:
+            if self.active + count > self.limit:
+                raise RuntimeError("harness socket capacity exhausted")
+            self.active += count
+            self.peak = max(self.peak, self.active)
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.active -= count
+
+
+load_client = Sockets(128)
+diagnostic_client = Sockets(8)
+
+
 def emit(observations):
     limits = {name: Path("/sys/fs/cgroup", name).read_text().strip()
               for name in ["memory.max", "memory.peak", "memory.events", "cpu.max"]}
@@ -26,6 +51,8 @@ def emit(observations):
     quota, period = map(int, limits["cpu.max"].split())
     assert quota / period == 2
     observations["harness_resources"] = limits
+    assert load_client.active == diagnostic_client.active == 0
+    observations["socket_peaks"] = {"load": load_client.peak, "diagnostic": diagnostic_client.peak}
     print(json.dumps(observations), flush=True)
 
 
@@ -55,6 +82,7 @@ def wire_response(transport):
     return {"status": response.status, "prefix": prefix.decode(errors="replace")}
 
 
+@load_client.reserve()
 def request(host, path, method="GET", headers=None, wire=None, port=8080, guard=10):
     started = time.monotonic()
     connection = http.client.HTTPConnection(host, port, timeout=guard)
@@ -204,6 +232,7 @@ def probe():
     emit(observations)
 
 
+@diagnostic_client.reserve()
 def control(host, config=None):
     connection = http.client.HTTPConnection(host, 8081, timeout=2)
     try:
@@ -245,18 +274,20 @@ def faults():
         wait_for(lambda: control("origin")["active"] == 0)
         stats = control("origin")
         assert len(stats["attempts"]) == 3, stats
-        observations[mode] = {"responses": results, "origin": stats}
+        observations[mode] = {"expected": [status, code], "responses": results, "origin": stats}
     control("origin", {"reset": True, "mode": "normal", "hold": True})
     with ThreadPoolExecutor(max_workers=8) as pool:
         pending = [pool.submit(request, host, "/artifacts/" + item["sha256"])
                    for host in ["gateway-a", "gateway-b"] for item in artifacts[:4]]
-        wait_for(lambda: control("origin")["active"] == 8, 1.5)
+        held = wait_for(lambda: stats if (stats := control("origin"))["active"] == 8 else None, 1.5)
         result = request("proxy", "/artifacts/" + "f" * 64)
         assert_response(result, 503, "overloaded")
         assert len(control("origin")["attempts"]) == 8
         control("origin", {"hold": False})
-        for i, future in enumerate(pending):
-            assert_response(future.result(timeout=5), 200, artifact=artifacts[i % 4])
+        responses = [future.result(timeout=5) for future in pending]
+        for i, response in enumerate(responses):
+            assert_response(response, 200, artifact=artifacts[i % 4])
+    observations["held_fetches"] = {"origin": held, "responses": responses}
     observations["gateway_503_preserved"] = result
     control("origin", {"reset": True, "mode": "normal", "hold": True})
     started = threading.Barrier(33)
@@ -271,14 +302,16 @@ def faults():
         before = wait_for(lambda: (stats if len((stats := control("origin"))["attempts"]) == 2 else None), 1.5)
         assert before["active"] == 2 and len({a["peer"] for a in before["attempts"]}) == 2, before
         control("origin", {"hold": False})
-        for future in pending:
-            assert_response(future.result(timeout=5), 200, artifact=sample)
+        responses = [future.result(timeout=5) for future in pending]
+        for response in responses:
+            assert_response(response, 200, artifact=sample)
     after = control("origin")
     assert len(after["attempts"]) == 2, after
-    assert_response(request("proxy", path), 200, artifact=sample)
+    warm = request("proxy", path)
+    assert_response(warm, 200, artifact=sample)
     assert len(control("origin")["attempts"]) == 2
     observations["cross_gateway_cold_misses"] = {"callers_per_gateway": 16, "before_publication": before,
-                                                "after_completion": after}
+                                                "after_completion": after, "responses": responses, "warm": warm}
     emit(observations)
 
 
@@ -497,7 +530,7 @@ def peers():
     emit(observations)
 
 
-def build(root, output, run):
+def build(root, output, run, *flags):
     output.mkdir(parents=True, exist_ok=True)
     run("run", "--rm", "--network", "none", "--read-only", "--memory", "1g", "--cpus", "2",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128",
@@ -508,7 +541,7 @@ def build(root, output, run):
         "--mount", f"type=bind,src={root}/.cache/go-mod,dst=/cache/mod,readonly",
         "--env", "GOCACHE=/cache/build", "--env", "GOMODCACHE=/cache/mod",
         "--env", "GOTOOLCHAIN=local", "--env", "CGO_ENABLED=0", GO_IMAGE,
-        "go", "build", "-mod=readonly", "-o", "/out/", "./cmd/fixtures", "./cmd/gateway")
+        "go", "build", "-mod=readonly", *flags, "-o", "/out/", "./cmd/fixtures", "./cmd/gateway")
 
 
 def main():

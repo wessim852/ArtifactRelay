@@ -81,21 +81,29 @@ func (g *gateway) admit(digest string) (*sharedRetrieval, *retrievalError) {
 
 func (g *gateway) retrieveArtifact(ctx context.Context, digest string) ([]byte, *retrievalError) {
 	var cache *redisCache
+	var owner string
 	if len(g.ring) != 0 {
 		decoded, err := hex.DecodeString(digest)
 		if err != nil || len(decoded) != 32 {
 			return nil, &retrievalError{500, "internal_error"}
 		}
-		cache = g.caches[g.ring.owner([32]byte(decoded))]
+		owner = g.ring.owner([32]byte(decoded))
+		cache = g.caches[owner]
 	}
 	if cache != nil {
-		if body, ok := cache.read(ctx, digest); ok {
+		observe("read+", digest, owner)
+		body, ok := cache.read(ctx, digest)
+		observe("read-", digest, owner)
+		if ok {
+			observe("hit", digest, owner)
 			return body, nil
 		}
 	}
 	body, failure := g.retrieveOrigin(ctx, digest)
 	if failure == nil && cache != nil {
+		observe("write+", digest, owner)
 		cache.write(ctx, digest, body)
+		observe("write-", digest, owner)
 	}
 	return body, failure
 }
@@ -107,16 +115,20 @@ func (g *gateway) retrieveOrigin(ctx context.Context, digest string) ([]byte, *r
 	case g.fetches <- struct{}{}:
 		defer func() { <-g.fetches }()
 	default:
+		observe("rejected", digest, "")
 		return nil, &retrievalError{503, "overloaded"}
 	}
 	trace := &httptrace.ClientTrace{
 		Got1xxResponse: func(int, textproto.MIMEHeader) error { return errors.New("informational origin response") },
+		ConnectStart:   func(_, _ string) { observe("dial", digest, "") },
 	}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodGet, g.origin+"/artifacts/"+digest, nil)
 	if err != nil {
 		return nil, &retrievalError{500, "internal_error"}
 	}
 	req.Header.Set("Accept-Encoding", "identity")
+	observe("origin+", digest, "")
+	defer observe("origin-", digest, "")
 	response, err := g.client.Do(req)
 	if err != nil {
 		return nil, originError(ctx, err)
@@ -248,6 +260,8 @@ func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 	}
 	defer g.shared.work.Done()
 	defer func() { <-g.requests }()
+	observe("request+", digest, "")
+	defer observe("request-", digest, "")
 	body, failure := retrieval.wait(ctx)
 	if ctx.Err() != nil {
 		fail(w, r, 504, "retrieval_timeout")

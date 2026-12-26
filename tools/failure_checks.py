@@ -1,0 +1,518 @@
+"""Run private failure scenarios on fresh, project-owned Compose stacks."""
+import argparse
+from collections import Counter
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import selectors
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+import uuid
+
+from proxy_checks import CLIENT_IMAGE, build
+from routing_checks import placement
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ARTIFACTS = ROOT / "artifacts"
+CORPUS = ARTIFACTS / "fixtures/corpus"
+MIB = 1 << 20
+GATEWAYS = ("gateway-a", "gateway-b")
+NODES = ("redis-a", "redis-b", "redis-c")
+SCENARIOS = ("cache-loss", "origin-loss", "combined", "gateway-loss", "corrupt", "oversized",
+             "wrong-type", "write-failure", "eviction", "pressure", "faults", "protocol")
+
+
+def verify_trace(data, owner):
+    limits = {"request": (32, 5.25), "shared": (32, 3.25), "read": (8, .15),
+              "write": (8, .15), "origin": (4, 2.2)}
+    active = {}
+    work = {}
+    counts, peaks = Counter(), Counter()
+    last = 0
+    reads = Counter()
+    for index, row in enumerate(data.splitlines(), 1):
+        seq, stamp, event, key, *node = row.split()
+        assert int(seq) == index and int(stamp) >= last, row
+        last = int(stamp)
+        kind = event.rstrip("+-")
+        if kind in ("read", "write", "hit"):
+            assert node == [owner(key)], row
+        if event == "read+":
+            reads[node[0]] += 1
+        if event == "shared+":
+            assert key not in work, row
+            work[key] = Counter()
+        if kind != "request":
+            assert key in work, row
+            work[key][event] += 1
+        counts[event] += 1
+        if event.endswith("+"):
+            assert kind in limits, row
+            active.setdefault((kind, key), []).append(last)
+            current = sum(len(starts) for (name, _), starts in active.items() if name == kind)
+            peaks[kind] = max(peaks[kind], current)
+            assert current <= limits[kind][0], row
+        elif event.endswith("-"):
+            start = active[kind, key].pop(0)
+            assert (last - start) / 1e9 <= limits[kind][1], row
+        else:
+            assert event in ("hit", "dial", "rejected"), row
+        if event == "shared-":
+            ops = work.pop(key)
+            assert ops["read+"] == 1 and ops["origin+"] + ops["hit"] + ops["rejected"] == 1, ops
+            assert ops["dial"] <= ops["origin+"] and ops["write+"] <= ops["origin+"], ops
+            for name in ("read", "write", "origin"):
+                assert ops[name + "+"] == ops[name + "-"], ops
+    assert not work and not any(active.values()), active
+    return counts, peaks, reads
+
+
+def size(path):
+    return sum(p.stat().st_blocks * 512 for p in [path, *path.rglob("*")] if not p.is_symlink())
+
+
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def snapshot():
+    files = {p.name: digest(p) for p in CORPUS.iterdir() if p.is_file() and not p.is_symlink()}
+    assert len(files) == 263 and all(key == value for key, value in files.items() if key != "manifest.json")
+    manifest = json.loads((CORPUS / "manifest.json").read_text())
+    assert manifest["seed"] == 1000 and manifest["generator_version"] == 1
+    assert len(manifest["artifacts"]) == 262
+    for item in manifest["artifacts"]:
+        assert item["sha256"] in files and (CORPUS / item["sha256"]).stat().st_size == item["size"]
+    return files
+
+
+def execute(command, env, budget):
+    """Bound both pipes and the wall time, even for a broken probe."""
+    output = [bytearray(), bytearray()]
+    deadline = time.monotonic() + 120
+    with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            with selectors.DefaultSelector() as streams:
+                streams.register(proc.stdout, selectors.EVENT_READ, 0)
+                streams.register(proc.stderr, selectors.EVENT_READ, 1)
+                while streams.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(command)
+                    for key, _ in streams.select(remaining):
+                        chunk = os.read(key.fd, 16384)
+                        if not chunk:
+                            streams.unregister(key.fd)
+                            continue
+                        output[key.data].extend(chunk)
+                        if sum(map(len, output)) > budget:
+                            raise RuntimeError("capture limit exceeded")
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    return proc.returncode, *(data.decode(errors="replace") for data in output)
+
+
+class Campaign:
+    def __init__(self, output, binaries):
+        self.output = output
+        self.name = "artifactrelay-ticket10-" + uuid.uuid4().hex[:12]
+        self.env = dict(os.environ, ARTIFACTRELAY_BIN_DIR=str(binaries), ARTIFACTRELAY_API_PORT="0",
+                        ARTIFACTRELAY_UID=str(os.getuid()), ARTIFACTRELAY_GID=str(os.getgid()))
+        self.record = {"name": self.name, "status": "setup", "commands": [], "checks": []}
+        self.override = output / "override.json"
+        self.limit = 2 * MIB
+        self.remaining = self.limit - 256 * 1024
+        self.cleaning = False
+
+    def save(self):
+        data = json.dumps(self.record, separators=(",", ":")).encode()
+        assert len(data) <= self.limit, "evidence budget exhausted"
+        target = self.output / "evidence.json"
+        target.write_bytes(data)
+
+    def command(self, *args):
+        command = ["rtk", "proxy", *map(str, args)]
+        entry = {"argv": command, "started": time.monotonic()}
+        self.record["commands"].append(entry)
+        try:
+            budget = min(512 * 1024, self.remaining + (64 * 1024 if self.cleaning else 0))
+            if budget < 4096:
+                self.record["status"] = "incomplete"
+                raise RuntimeError("evidence budget exhausted")
+            code, out, err = execute(command, self.env, budget)
+            entry.update(exit=code, stdout=out, stderr=err)
+            self.remaining -= len(json.dumps(entry).encode()) + 64
+            if code:
+                raise RuntimeError(f"{command}: {err[-500:]}")
+            return out
+        finally:
+            entry["seconds"] = time.monotonic() - entry["started"]
+
+    def docker(self, *args):
+        return self.command("docker", *args)
+
+    def storage(self, runs):
+        images = set(self.docker("compose", "--profile", "checks", "config", "--images").split())
+        for name in ("grafana", "prometheus"):
+            file = ARTIFACTS / "day1" / f"{name}-pull-002.json"
+            if file.exists():
+                report = json.loads(file.read_text())
+                images.update(json.loads(report["identity"].rsplit(" ", 1)[0]))
+        image_bytes = sum(map(int, self.docker("image", "inspect", *sorted(images), "--format", "{{.Size}}").split()))
+        docker_root = Path(self.docker("info", "--format", "{{.DockerRootDir}}").strip())
+        free = {str(path): shutil.disk_usage(path).free for path in (ROOT, docker_root)}
+        evidence = sum(size(p) for p in ARTIFACTS.glob("ticket*")) + size(ARTIFACTS / "day1")
+        scratch = size(ARTIFACTS / "bin") + sum(size(p) for p in (ROOT / ".cache").glob("tmp*"))
+        cache = size(ROOT / ".cache") - scratch + size(ARTIFACTS / "bin")
+        fixtures = size(ARTIFACTS / "fixtures")
+        usage = {"fixtures": (fixtures, 0, 320), "images": (image_bytes, 0, 4096),
+                 "evidence": (evidence, (runs + 1) * self.limit, 256),
+                 "scratch": (scratch, 32 * MIB, 512), "build_cache": (cache, 256 * MIB, 2048),
+                 "logs": (0, 90 * MIB, 100), "metrics": (0, 0, 1024), "state": (0, 0, 64)}
+        self.record["storage"] = {"images": sorted(images), "free_bytes": free, "categories_used_planned_limit_MiB": {
+            key: [used / MIB, planned / MIB, limit] for key, (used, planned, limit) in usage.items()}}
+        assert all(used + planned <= limit * MIB for used, planned, limit in usage.values()), usage
+        assert min(free.values()) >= 2048 * MIB + sum(planned for _, planned, _ in usage.values()), free
+        self.docker_root = docker_root
+        self.evidence_budget = 256 * MIB - evidence + size(ARTIFACTS / "ticket10")
+
+    def reserve(self):
+        free = min(shutil.disk_usage(p).free for p in (ROOT, self.docker_root))
+        if free < (2048 + 100) * MIB or size(ARTIFACTS / "ticket10") + self.limit > self.evidence_budget:
+            self.record["status"] = "incomplete"
+            raise RuntimeError("storage reserve threatened")
+        self.record["min_free"] = min(free, self.record.get("min_free", free))
+
+    def compose(self, *args):
+        return self.docker("compose", "-p", self.name, "-f", ROOT / "compose.yaml", "-f", self.override, *args)
+
+    def inventory(self):
+        label = "label=com.docker.compose.project=" + self.name
+        return {kind: self.docker(kind, "ls", *flags, "--filter", label, "-q").split()
+                for kind, flags in (("container", ["-a"]), ("network", []), ("volume", []))}
+
+    def probe(self, mode, *args):
+        self.reserve()
+        name = self.name + "-client-" + str(len(self.record["commands"]))
+        assert not self.docker("ps", "--filter", "label=com.docker.compose.service=harness", "-q")
+        self.compose("run", "-d", "--no-deps", "--pull", "never", "--name", name,
+                     "--entrypoint", "python", "harness", "/tools/failure_probe.py", mode, *args)
+        client = self.inspect(name, "harness")
+        self.record.setdefault("harnesses", []).append(client)
+        try:
+            status = self.docker("wait", name).strip()
+            result = self.docker("logs", name)
+            if status != "0":
+                if "AssertionError" not in result:
+                    self.record["status"] = "incomplete"
+                raise RuntimeError((mode, status, result[-500:]))
+            report = json.loads(result)
+            self.record.setdefault("resources", []).append({"mode": mode, "sockets": report["socket_peaks"],
+                                                           "cgroup": report["harness_resources"]})
+            return report
+        finally:
+            self.docker("rm", "-f", client)
+
+    def inspect(self, name, service):
+        fmt = "{{json .HostConfig}}\n{{json .Config.Labels}}\n{{json .Mounts}}\n{{json .State}}\n{{.Id}}"
+        config, labels, mounts, state, cid = self.docker("inspect", "--format", fmt, name).splitlines()
+        config, labels, mounts, state = map(json.loads, (config, labels, mounts, state))
+        assert labels["com.docker.compose.project"] == self.name
+        assert labels["com.docker.compose.service"] == service
+        assert config["ReadonlyRootfs"] and not config["Privileged"] and not config["PublishAllPorts"]
+        assert config["NetworkMode"] in (self.name + "_private", self.name + "_frontend")
+        if service == "proxy":
+            assert config["PortBindings"]["8080/tcp"][0]["HostIp"] == "127.0.0.1"
+        else:
+            assert config["NetworkMode"] == self.name + "_private" and not config["PortBindings"]
+        assert config["CapDrop"] == ["ALL"] and "no-new-privileges:true" in config["SecurityOpt"]
+        assert config["LogConfig"]["Config"]["max-size"] == "5m" and config["LogConfig"]["Config"]["max-file"] == "2"
+        assert not state["OOMKilled"]
+        assert all(not m["RW"] and m["Type"] == "bind" and Path(m["Source"]).is_relative_to(ROOT)
+                   for m in mounts), mounts
+        memory, cpu = {"harness": (512, 2), "origin": (128, .25), "proxy": (32, .25),
+                       **dict.fromkeys(GATEWAYS, (256, 1)), **dict.fromkeys(NODES, (256, .5))}[service]
+        assert config["Memory"] == config["MemorySwap"] == memory * MIB and config["NanoCpus"] == cpu * 1e9
+        return cid
+
+    def retrieve(self, sample, status, code, attempts, host="proxy"):
+        expected = [sample, status, code, attempts, host]
+        check = {"expected": expected}
+        self.record["checks"].append(check)
+        result = self.probe("retrieve", json.dumps(expected))
+        check["actual"] = result["response"]
+        check["origin_observations"] = None if attempts is None else result["after"]["attempts"][len(result["before"]["attempts"]):]
+
+    def redis(self, node, *args):
+        output = self.compose("exec", "-T", node, "redis-cli", "--raw", *args).strip()
+        assert not output.startswith(("ERR", "WRONGTYPE", "NOPERM", "OOM")), output
+        return output
+
+    def counters(self, node):
+        info = self.redis(node, "INFO", "all")
+        return dict(line.split(":", 1) for line in info.splitlines() if ":" in line)
+
+    def cache_fault(self, scenario, sample, node):
+        key = sample["sha256"]
+        if scenario == "corrupt":
+            assert self.redis(node, "SET", key, "x" * sample["size"]) == "OK"
+        elif scenario == "oversized":
+            assert self.redis(node, "CONFIG", "SET", "proto-max-bulk-len", 8 * MIB) == "OK"
+            try:
+                for i in range(8):
+                    result = self.compose("exec", "-T", node, "sh", "-c",
+                                          'head -c 1048576 /dev/zero | redis-cli -x APPEND "$1"', "seed", key)
+                    assert int(result) == (i + 1) * MIB
+            finally:
+                assert self.redis(node, "CONFIG", "SET", "proto-max-bulk-len", MIB) == "OK"
+            assert self.redis(node, "CONFIG", "GET", "proto-max-bulk-len").split()[-1] == str(MIB)
+            assert self.redis(node, "STRLEN", key) == str(8 * MIB)
+        elif scenario == "wrong-type":
+            assert self.redis(node, "LPUSH", key, "invalid") == "1"
+        elif scenario == "write-failure":
+            assert self.redis(node, "ACL", "SETUSER", "default", "-set") == "OK"
+            self.retrieve(sample, 200, None, 1)
+            assert self.redis(node, "EXISTS", key) == "0"
+            assert "rejected_calls=1" in self.counters(node)["cmdstat_set"]
+            assert self.redis(node, "ACL", "SETUSER", "default", "+set") == "OK"
+        elif scenario == "eviction":
+            self.retrieve(sample, 200, None, 1)
+            self.compose("exec", "-T", node, "sh", "-c",
+                         'for i in $(seq 1 96); do head -c 1048576 /dev/zero | redis-cli -x SET "fill:$i" >/dev/null || exit 1; done')
+            assert int(self.counters(node)["evicted_keys"]) > 0
+            assert self.redis(node, "EXISTS", key) == "0"
+        elif scenario == "pressure":
+            self.compose("exec", "-T", node, "sh", "-c", "head -c 1048576 /dev/zero | redis-cli -x SET pressure")
+            self.probe("pressure", node, "pressure")
+            assert int(self.counters(node)["client_output_buffer_limit_disconnections"]) == 1
+            self.probe("aggregate", node)
+            stats = self.counters(node)
+            assert int(stats["evicted_clients"]) > 0 and stats["client_query_buffer_limit_disconnections"] == "0"
+        self.retrieve(sample, 200, None, 1)
+        assert self.redis(node, "STRLEN", key) == str(sample["size"])
+        self.retrieve(sample, 200, None, 0)
+
+    def trace(self, host):
+        return self.compose("exec", "-T", host, "cat", "/events/trace")
+
+    def observer(self):
+        result = {}
+        for node in NODES:
+            stats = self.counters(node)
+            evals = stats.get("cmdstat_eval", "calls=0").split(",")[0].split("=")[1]
+            result[node] = int(evals)
+            assert int(stats["connected_clients"]) <= 17 and int(stats["used_memory"]) <= 64 * MIB
+        return result
+
+    def scenario(self, scenario, sample, node):
+        if scenario == "faults":
+            self.record["faults"] = self.probe("faults")
+            return
+        if scenario == "protocol":
+            self.record["protocol"] = self.probe("protocol")
+            return
+        if scenario == "gateway-loss":
+            self.retrieve(sample, 200, None, 1)
+            self.retrieve(sample, 200, None, 0)
+            self.record["before_stop"] = self.trace("gateway-a")
+            self.compose("stop", "gateway-a")
+            assert "drain=clean" in self.compose("logs", "--no-color", "gateway-a")
+            self.retrieve(sample, "survivor", None, 0)
+            self.retrieve(sample, 200, None, 0)
+            self.compose("start", "gateway-a")
+            self.probe("ready")
+            self.retrieve(sample, 200, None, 0, "gateway-a")
+            self.retrieve(sample, 200, None, 0)
+            return
+        if scenario not in ("cache-loss", "origin-loss", "combined"):
+            self.cache_fault(scenario, sample, node)
+            return
+        if scenario == "origin-loss":
+            warm = self.artifacts[0]
+            self.retrieve(warm, 200, None, 1)
+        if scenario != "origin-loss":
+            self.compose("stop", node)
+        if scenario == "cache-loss":
+            self.retrieve(sample, 200, None, 1)
+        else:
+            self.compose("stop", "--timeout", "1", "origin")
+            if scenario == "origin-loss":
+                self.retrieve(warm, 200, None, None)
+            for _ in range(2):
+                self.retrieve(sample, 502, "origin_failure", None)
+            self.compose("start", "origin")
+            self.probe("ready")
+        if scenario != "origin-loss":
+            self.compose("start", node)
+        self.retrieve(sample, 200, None, 1)
+        self.retrieve(sample, 200, None, 0)
+
+    def run(self, scenario, sample, node):
+        started = time.monotonic()
+        self.record.update(scenario=scenario, sample=sample, owner=node)
+        fixture = {"image": CLIENT_IMAGE, "entrypoint": ["python", "/tools/proxy_fixtures.py"],
+                   "command": ["origin"], "volumes": [f"{ROOT}/tools:/tools:ro"]}
+        gateway = {"tmpfs": ["/events:rw,noexec,nosuid,nodev,size=1m,mode=1777"]}
+        if scenario == "protocol":
+            gateway = {**fixture, "command": ["peer"]}
+        self.override.write_text(json.dumps({"services": {"origin": fixture, **dict.fromkeys(GATEWAYS, gateway)}}))
+        owned = False
+        try:
+            self.reserve()
+            assert not any(self.inventory().values())
+            owned = True
+            self.compose("create", "--pull", "never")
+            self.record["owned"] = self.inventory()
+            assert not self.record["owned"]["volume"]
+            assert len(self.record["owned"]["network"]) == 2
+            assert self.docker("network", "inspect", self.name + "_private", "--format", "{{.Internal}}").strip() == "true"
+            services = (*GATEWAYS, *NODES, "origin", "proxy")
+            assert len(self.record["owned"]["container"]) == len(services)
+            for service in services:
+                self.inspect(self.name + "-" + service + "-1", service)
+            self.compose("start")
+            if scenario != "protocol":
+                self.probe("ready")
+            self.record["status"] = "product-failed"
+            self.scenario(scenario, sample, node)
+            if scenario != "protocol":
+                self.verify(scenario)
+            self.reserve()
+            self.record["status"] = "passed"
+        except Exception as error:
+            self.record["error"] = str(error)[:1024]
+            raise
+        finally:
+            try:
+                self.cleaning = True
+                if owned:
+                    self.compose("down", "--timeout", "1")
+                self.record["remaining"] = self.inventory()
+                assert not any(self.record["remaining"].values())
+            except Exception:
+                self.record["status"] = "cleanup-failed"
+                raise
+            finally:
+                self.record["seconds"] = time.monotonic() - started
+                self.save()
+
+    def verify(self, scenario):
+        totals = Counter()
+        reads = Counter()
+        self.record["boundaries"] = {}
+        for host in GATEWAYS:
+            data = self.trace(host)
+            counts, peaks, owners = verify_trace(data, self.owner)
+            reads.update(owners)
+            if host == "gateway-a" and "before_stop" in self.record:
+                before, prior, owners = verify_trace(self.record["before_stop"], self.owner)
+                reads.update(owners)
+                counts.update(before)
+                peaks |= prior
+            self.record["boundaries"][host] = {"counts": counts, "peaks": peaks}
+            totals.update(counts)
+        if scenario == "faults":
+            assert totals["origin+"] == 28 and totals["request+"] == 60, totals
+            assert totals["shared+"] == 30 and totals["hit"] == totals["rejected"] == 1, totals
+            assert all(host["peaks"]["origin"] == 4 for host in self.record["boundaries"].values())
+        else:
+            checks = self.record["checks"]
+            requests = sum(c["actual"]["status"] != 503 for c in checks)
+            attempts = sum(c["expected"][3] or int(c["actual"]["status"] == 502) for c in checks)
+            assert totals["request+"] == totals["shared+"] == requests, totals
+            assert totals["origin+"] == attempts, totals
+        observed = self.observer()
+        expected = {node: reads[node.replace("redis-", "cache-")] for node in NODES}
+        if scenario in ("cache-loss", "combined"):
+            expected[self.record["owner"]] -= 1 if scenario == "cache-loss" else 2
+        self.record["redis_reads"] = {"expected": expected, "actual": observed}
+        assert expected == observed, (expected, observed)
+        for service in (*GATEWAYS, *NODES, "origin", "proxy"):
+            self.inspect(self.name + "-" + service + "-1", service)
+            peak = int(self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/memory.peak"))
+            limit = int(self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/memory.max"))
+            assert peak < limit
+            self.record.setdefault("memory_peaks", {})[service] = peak
+
+
+def summarize(cases):
+    summary = {}
+    for name, records in cases.items():
+        durations = [r["seconds"] for r in records]
+        summary[name] = {"runs": len(records), "seconds": {"min": min(durations), "max": max(durations),
+                                                           "median": statistics.median(durations)}}
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", choices=SCENARIOS)
+    parser.add_argument("--repeat", type=int, choices=(1, 3), default=3)
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("assertions required")
+    root = ARTIFACTS / "ticket10"
+    root.mkdir(exist_ok=True)
+    with (root / "campaign.lock").open("a") as lock, tempfile.TemporaryDirectory(dir=ROOT / ".cache") as tmp:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        output = root / uuid.uuid4().hex
+        output.mkdir()
+        print(output, flush=True)
+        campaign = Campaign(output, Path(tmp))
+        cases = {}
+        before = snapshot()
+        config = json.loads((ROOT / "config/gateway.json").read_text())
+        manifest = json.loads((CORPUS / "manifest.json").read_text())
+        owner = placement(config)
+        sample = next(item for item in manifest["artifacts"] if item["size"] == 1024)
+        node = owner(sample["sha256"]).replace("cache-", "redis-")
+        scenarios = [args.scenario] if args.scenario else SCENARIOS
+        campaign.record.update(seed=manifest["seed"], config=config, corpus=before)
+        try:
+            campaign.storage(len(scenarios) * args.repeat)
+            campaign.record["commit"] = campaign.command("git", "rev-parse", "HEAD").strip()
+            inputs = [ROOT / "compose.yaml", ROOT / "go.mod", ROOT / "go.sum",
+                      *(ROOT / "config").glob("*"), *(ROOT / "cmd").rglob("*.go"), *(ROOT / "tools").glob("*.py")]
+            campaign.record["inputs"] = {str(path.relative_to(ROOT)): digest(path) for path in inputs}
+            campaign.record["plan"] = {"scenarios": scenarios, "repeats": args.repeat, "load_clients": 128,
+                                       "diagnostic_sockets": 8, "client_guard_seconds": 10, "auto_retries": 0}
+            build(ROOT, Path(tmp), campaign.docker, "-tags=campaign")
+            campaign.record["binaries"] = {p.name: digest(p) for p in Path(tmp).iterdir()}
+            campaign.record["status"] = "built"
+            for repeat in range(args.repeat):
+                for scenario in scenarios:
+                    target = output / f"{repeat + 1}-{scenario}"
+                    target.mkdir()
+                    case = Campaign(target, Path(tmp))
+                    case.docker_root = campaign.docker_root
+                    case.evidence_budget = campaign.evidence_budget
+                    case.artifacts = manifest["artifacts"]
+                    case.owner = owner
+                    case.run(scenario, sample, node)
+                    cases.setdefault(scenario, []).append(case.record)
+                    print("PASS", target.name, flush=True)
+            campaign.record["status"] = "passed"
+        except Exception as error:
+            campaign.record["error"] = str(error)[:1024]
+            campaign.record["status"] = "incomplete" if campaign.record["status"] == "built" else "setup-failed"
+            raise
+        finally:
+            campaign.record["summary"] = summarize(cases)
+            campaign.record["corpus_unchanged"] = snapshot() == before
+            campaign.record["inputs_unchanged"] = all(digest(ROOT / path) == value
+                                                       for path, value in campaign.record.get("inputs", {}).items())
+            campaign.save()
+            assert campaign.record["corpus_unchanged"] and campaign.record["inputs_unchanged"]
+
+
+if __name__ == "__main__":
+    main()

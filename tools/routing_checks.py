@@ -8,13 +8,20 @@ import sys
 from cache_checks import main
 
 
-def oracle():
-    config = json.loads((Path(__file__).resolve().parents[1] / "config/gateway.json").read_text())
+def placement(config):
     points = sorted((hashlib.sha256(f"node:{m['id']}:{i}".encode()).digest(), m["id"])
                     for m in config["members"] for i in range(128))
     positions = [p for p, _ in points]
-    owners = {value: points[bisect.bisect_left(positions, hashlib.sha256(value.encode()).digest()) % len(points)][1]
-              for value in ["", "hello", "world"]}
+    def owner(digest):
+        return points[bisect.bisect_left(positions, bytes.fromhex(digest)) % len(points)][1]
+
+    return owner
+
+
+def oracle():
+    config = json.loads((Path(__file__).resolve().parents[1] / "config/gateway.json").read_text())
+    owner = placement(config)
+    owners = {value: owner(hashlib.sha256(value.encode()).hexdigest()) for value in ["", "hello", "world"]}
     assert owners == {"": "cache-a", "hello": "cache-b", "world": "cache-c"}, owners
     canonical = {key: config[key] for key in ["schema_version", "algorithm_version", "membership_version"]}
     canonical["virtual_nodes"] = 128
