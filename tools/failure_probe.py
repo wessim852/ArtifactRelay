@@ -8,14 +8,16 @@ import sys
 from proxy_checks import assert_response, control, diagnostic_client, emit, faults, peers, request, wait_for
 
 
-def ready():
+def ready(peers=False):
     def listening():
         try:
             for host in ("gateway-a", "gateway-b"):
-                if request(host, "/readyz")["status"] != 200:
+                if peers:
+                    control(host)
+                elif request(host, "/readyz")["status"] != 200:
                     return False
             control("origin")
-            return request("proxy", "/artifacts/bad")["status"] == 400
+            return request("proxy", "/artifacts/bad")["status"] == (200 if peers else 400)
         except OSError:
             return False
 
@@ -78,16 +80,16 @@ def aggregate(node):
 
 if __name__ == "__main__":
     mode, *args = sys.argv[1:]
-    if mode == "ready":
-        emit(ready())
+    if mode in ("ready", "ready-peers"):
+        emit(ready(mode == "ready-peers"))
     elif mode == "retrieve":
-        emit(retrieve(*json.loads(args[0])))
+        emit(retrieve(**json.loads(args[0])))
     elif mode == "pressure":
         emit(pressure(*args))
     elif mode == "aggregate":
         emit(aggregate(*args))
     elif mode == "faults":
-        faults()
+        faults(host_release=True)
     elif mode == "protocol":
         peers()
     else:

@@ -9,14 +9,20 @@ file sizes and SHA-256 digests. It builds in a private temporary directory.
 ```sh
 rtk proxy python3 tools/failure_checks.py
 rtk proxy python3 tools/failure_checks.py --scenario pressure --repeat 1
+rtk proxy python3 tools/origin_faults.py
 rtk proxy python3 tools/cache_checks.py --lifecycle
 ```
 
 The first command runs every scenario three times. Use `--help` for the scenario
-names. A single repetition is useful for diagnosis. Run the last command
+names. A single repetition is useful for diagnosis. Run the last two commands
+separately from the campaign. The raw-wire origin suite covers redirect,
+delayed headers, stalled and slow bodies, truncation, declared and actual
+oversize, refusal and error responses. Its independent connection records are
+under [artifacts/ticket03](../artifacts/ticket03/). Run the last command
 separately for the Go race checks, including the 32-caller barrier, cancellation,
 SIGTERM, SIGKILL, stalled delivery, forced cleanup and restart. It also runs vet
-and the full suite. Keep these build and race checks outside measured workloads.
+and the full suite. Its JSONL results are under [artifacts/ticket09](../artifacts/ticket09/).
+Keep these build and race checks outside measured workloads.
 
 Each scenario creates a fresh Compose project. The private fixture replaces the
 normal origin from the start. The protocol scenario uses controlled upstream
@@ -41,6 +47,8 @@ pairs, time budgets and transient peaks. Redis command counts and the fixture's
 independent observations cross-check work that reached each dependency. A
 stopped dependency can receive zero requests even when the gateway tried once.
 The two gateways can each start one shared retrieval for the same artifact.
+The host releases the held origin only after both traces show 16 admitted
+callers inside the current shared retrieval.
 
 The printed directory under `artifacts/ticket10/` contains the run plan, input
 and binary hashes, storage checks and per-scenario evidence. Each case records

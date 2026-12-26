@@ -160,7 +160,7 @@ class Campaign:
     def docker(self, *args):
         return self.command("docker", *args)
 
-    def storage(self, runs):
+    def storage(self, runs, built=False):
         images = set(self.docker("compose", "--profile", "checks", "config", "--images").split())
         for name in ("grafana", "prometheus"):
             file = ARTIFACTS / "day1" / f"{name}-pull-002.json"
@@ -174,11 +174,16 @@ class Campaign:
         scratch = size(ARTIFACTS / "bin") + sum(size(p) for p in (ROOT / ".cache").glob("tmp*"))
         cache = size(ROOT / ".cache") - scratch + size(ARTIFACTS / "bin")
         fixtures = size(ARTIFACTS / "fixtures")
+        inventory = self.inventory()
+        assert not any(inventory.values()), inventory
+        # A fresh project has no log files or monitoring volumes, and no metrics services.
         usage = {"fixtures": (fixtures, 0, 320), "images": (image_bytes, 0, 4096),
                  "evidence": (evidence, (runs + 1) * self.limit, 256),
-                 "scratch": (scratch, 32 * MIB, 512), "build_cache": (cache, 256 * MIB, 2048),
+                 "scratch": (scratch, 0 if built else 32 * MIB, 512),
+                 "build_cache": (cache, 0 if built else 256 * MIB, 2048),
                  "logs": (0, 90 * MIB, 100), "metrics": (0, 0, 1024), "state": (0, 0, 64)}
-        self.record["storage"] = {"images": sorted(images), "free_bytes": free, "categories_used_planned_limit_MiB": {
+        self.record["post_build_storage" if built else "storage"] = {
+            "inventory": inventory, "images": sorted(images), "free_bytes": free, "categories_used_planned_limit_MiB": {
             key: [used / MIB, planned / MIB, limit] for key, (used, planned, limit) in usage.items()}}
         assert all(used + planned <= limit * MIB for used, planned, limit in usage.values()), usage
         assert min(free.values()) >= 2048 * MIB + sum(planned for _, planned, _ in usage.values()), free
@@ -202,6 +207,8 @@ class Campaign:
 
     def probe(self, mode, *args):
         self.reserve()
+        prior = self.record["status"]
+        self.record["status"] = "setup" if prior == "setup" else "incomplete"
         name = self.name + "-client-" + str(len(self.record["commands"]))
         assert not self.docker("ps", "--filter", "label=com.docker.compose.service=harness", "-q")
         self.compose("run", "-d", "--no-deps", "--pull", "never", "--name", name,
@@ -209,18 +216,40 @@ class Campaign:
         client = self.inspect(name, "harness")
         self.record.setdefault("harnesses", []).append(client)
         try:
+            if mode == "faults":
+                self.release_overlap()
             status = self.docker("wait", name).strip()
             result = self.docker("logs", name)
             if status != "0":
-                if "AssertionError" not in result:
-                    self.record["status"] = "incomplete"
-                raise RuntimeError((mode, status, result[-500:]))
+                error = self.record["commands"][-1]["stderr"] or result
+                if "AssertionError" in error:
+                    self.record["status"] = prior
+                raise RuntimeError((mode, status, error[-500:]))
             report = json.loads(result)
             self.record.setdefault("resources", []).append({"mode": mode, "sockets": report["socket_peaks"],
                                                            "cgroup": report["harness_resources"]})
+            self.record["status"] = prior
             return report
         finally:
             self.docker("rm", "-f", client)
+
+    def release_overlap(self):
+        # Only the host can read gateway tmpfs. Exclude earlier requests for the same digest.
+        key = self.record["sample"]["sha256"]
+        deadline = time.monotonic() + 15
+        for host in GATEWAYS:
+            while time.monotonic() < deadline:
+                data = self.compose("exec", "-T", host, "sh", "-c",
+                                    'if test -f /events/trace; then awk -v key="$1" \'$4==key {if ($3=="shared+") n=0; if ($3=="request+") n++; if ($3=="shared-") n=0} END {print n+0}\' /events/trace; fi',
+                                    "admissions", key)
+                if data.strip() == "16":
+                    break
+                time.sleep(.05)
+            else:
+                raise TimeoutError(f"admission barrier: {host}")
+        self.record["admission_barrier"] = {"callers_per_gateway": 16, "digest": key}
+        self.compose("exec", "-T", "-w", "/tools", "origin", "python", "-c",
+                     'from proxy_checks import control; control("localhost", {"hold": False})')
 
     def inspect(self, name, service):
         fmt = "{{json .HostConfig}}\n{{json .Config.Labels}}\n{{json .Mounts}}\n{{json .State}}\n{{.Id}}"
@@ -245,7 +274,7 @@ class Campaign:
         return cid
 
     def retrieve(self, sample, status, code, attempts, host="proxy"):
-        expected = [sample, status, code, attempts, host]
+        expected = dict(sample=sample, status=status, code=code, attempts=attempts, host=host)
         check = {"expected": expected}
         self.record["checks"].append(check)
         result = self.probe("retrieve", json.dumps(expected))
@@ -380,12 +409,19 @@ class Campaign:
             for service in services:
                 self.inspect(self.name + "-" + service + "-1", service)
             self.compose("start")
-            if scenario != "protocol":
-                self.probe("ready")
+            self.probe("ready-peers" if scenario == "protocol" else "ready")
             self.record["status"] = "product-failed"
             self.scenario(scenario, sample, node)
             if scenario != "protocol":
                 self.verify(scenario)
+            self.record["status"] = "incomplete"
+            for service in services:
+                self.inspect(self.name + "-" + service + "-1", service)
+                peak = int(self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/memory.peak"))
+                limit = int(self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/memory.max"))
+                assert peak < limit
+                self.record.setdefault("memory_peaks", {})[service] = peak
+            self.record["log_payload_bytes"] = len(self.compose("logs", "--no-color", "--no-log-prefix").encode())
             self.reserve()
             self.record["status"] = "passed"
         except Exception as error:
@@ -421,13 +457,18 @@ class Campaign:
             self.record["boundaries"][host] = {"counts": counts, "peaks": peaks}
             totals.update(counts)
         if scenario == "faults":
-            assert totals["origin+"] == 28 and totals["request+"] == 60, totals
-            assert totals["shared+"] == 30 and totals["hit"] == totals["rejected"] == 1, totals
+            faults = self.record["faults"]
+            overlap = faults["cross_gateway_cold_misses"]
+            serial = sum(len(v["responses"]) for v in faults.values() if isinstance(v, dict) and "origin" in v)
+            attempts = serial + len(overlap["before_publication"]["attempts"])
+            assert totals["origin+"] == attempts and totals["dial"] == attempts, totals
+            assert totals["request+"] == serial + len(overlap["responses"]) + 2, totals
+            assert totals["shared+"] == attempts + 2 and totals["hit"] == totals["rejected"] == 1, totals
             assert all(host["peaks"]["origin"] == 4 for host in self.record["boundaries"].values())
         else:
             checks = self.record["checks"]
             requests = sum(c["actual"]["status"] != 503 for c in checks)
-            attempts = sum(c["expected"][3] or int(c["actual"]["status"] == 502) for c in checks)
+            attempts = sum(c["expected"]["attempts"] or int(c["actual"]["status"] == 502) for c in checks)
             assert totals["request+"] == totals["shared+"] == requests, totals
             assert totals["origin+"] == attempts, totals
         observed = self.observer()
@@ -436,12 +477,6 @@ class Campaign:
             expected[self.record["owner"]] -= 1 if scenario == "cache-loss" else 2
         self.record["redis_reads"] = {"expected": expected, "actual": observed}
         assert expected == observed, (expected, observed)
-        for service in (*GATEWAYS, *NODES, "origin", "proxy"):
-            self.inspect(self.name + "-" + service + "-1", service)
-            peak = int(self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/memory.peak"))
-            limit = int(self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/memory.max"))
-            assert peak < limit
-            self.record.setdefault("memory_peaks", {})[service] = peak
 
 
 def summarize(cases):
@@ -469,15 +504,15 @@ def main():
         print(output, flush=True)
         campaign = Campaign(output, Path(tmp))
         cases = {}
-        before = snapshot()
-        config = json.loads((ROOT / "config/gateway.json").read_text())
-        manifest = json.loads((CORPUS / "manifest.json").read_text())
-        owner = placement(config)
-        sample = next(item for item in manifest["artifacts"] if item["size"] == 1024)
-        node = owner(sample["sha256"]).replace("cache-", "redis-")
         scenarios = [args.scenario] if args.scenario else SCENARIOS
-        campaign.record.update(seed=manifest["seed"], config=config, corpus=before)
         try:
+            before = snapshot()
+            config = json.loads((ROOT / "config/gateway.json").read_text())
+            manifest = json.loads((CORPUS / "manifest.json").read_text())
+            owner = placement(config)
+            sample = next(item for item in manifest["artifacts"] if item["size"] == 1024)
+            node = owner(sample["sha256"]).replace("cache-", "redis-")
+            campaign.record.update(seed=manifest["seed"], config=config, corpus=before)
             campaign.storage(len(scenarios) * args.repeat)
             campaign.record["commit"] = campaign.command("git", "rev-parse", "HEAD").strip()
             inputs = [ROOT / "compose.yaml", ROOT / "go.mod", ROOT / "go.sum",
@@ -486,6 +521,7 @@ def main():
             campaign.record["plan"] = {"scenarios": scenarios, "repeats": args.repeat, "load_clients": 128,
                                        "diagnostic_sockets": 8, "client_guard_seconds": 10, "auto_retries": 0}
             build(ROOT, Path(tmp), campaign.docker, "-tags=campaign")
+            campaign.storage(len(scenarios) * args.repeat, built=True)
             campaign.record["binaries"] = {p.name: digest(p) for p in Path(tmp).iterdir()}
             campaign.record["status"] = "built"
             for repeat in range(args.repeat):
@@ -507,11 +543,17 @@ def main():
             raise
         finally:
             campaign.record["summary"] = summarize(cases)
-            campaign.record["corpus_unchanged"] = snapshot() == before
-            campaign.record["inputs_unchanged"] = all(digest(ROOT / path) == value
-                                                       for path, value in campaign.record.get("inputs", {}).items())
-            campaign.save()
-            assert campaign.record["corpus_unchanged"] and campaign.record["inputs_unchanged"]
+            try:
+                if "corpus" in campaign.record:
+                    campaign.record["corpus_unchanged"] = snapshot() == before
+                    campaign.record["inputs_unchanged"] = all(digest(ROOT / path) == value
+                                                               for path, value in campaign.record.get("inputs", {}).items())
+                    assert campaign.record["corpus_unchanged"] and campaign.record["inputs_unchanged"], "inputs changed"
+            except Exception as error:
+                campaign.record.update(status="invalid", verification_error=repr(error)[:1024])
+                raise
+            finally:
+                campaign.save()
 
 
 if __name__ == "__main__":

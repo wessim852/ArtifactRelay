@@ -44,14 +44,14 @@ diagnostic_client = Sockets(8)
 def emit(observations):
     limits = {name: Path("/sys/fs/cgroup", name).read_text().strip()
               for name in ["memory.max", "memory.peak", "memory.events", "cpu.max"]}
-    assert int(limits["memory.max"]) == 512 << 20
-    assert int(limits["memory.peak"]) < 512 << 20
     events = dict(line.split() for line in limits["memory.events"].splitlines())
-    assert events["oom"] == events["oom_kill"] == "0", events
     quota, period = map(int, limits["cpu.max"].split())
-    assert quota / period == 2
+    if (int(limits["memory.max"]) != 512 << 20 or int(limits["memory.peak"]) >= 512 << 20
+            or events["oom"] != "0" or events["oom_kill"] != "0" or quota / period != 2):
+        raise RuntimeError(f"invalid harness resources: {limits}")
     observations["harness_resources"] = limits
-    assert load_client.active == diagnostic_client.active == 0
+    if load_client.active or diagnostic_client.active:
+        raise RuntimeError("harness socket leak")
     observations["socket_peaks"] = {"load": load_client.peak, "diagnostic": diagnostic_client.peak}
     print(json.dumps(observations), flush=True)
 
@@ -256,7 +256,7 @@ def wait_for(predicate, timeout=3):
         time.sleep(.01)
 
 
-def faults():
+def faults(host_release=False):
     artifacts = json.loads(Path("/corpus/manifest.json").read_text())["artifacts"]
     sample = next(item for item in artifacts if item["size"] == 1024)
     path = "/artifacts/" + sample["sha256"]
@@ -301,7 +301,8 @@ def faults():
         started.wait(timeout=5)
         before = wait_for(lambda: (stats if len((stats := control("origin"))["attempts"]) == 2 else None), 1.5)
         assert before["active"] == 2 and len({a["peer"] for a in before["attempts"]}) == 2, before
-        control("origin", {"hold": False})
+        if not host_release:
+            control("origin", {"hold": False})
         responses = [future.result(timeout=5) for future in pending]
         for response in responses:
             assert_response(response, 200, artifact=sample)
