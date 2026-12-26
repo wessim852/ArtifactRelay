@@ -188,7 +188,8 @@ func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		panic(http.ErrAbortHandler)
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -259,7 +260,15 @@ func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(body); err != nil {
+	_, err = w.Write(body)
+	if err == nil {
+		// net/http otherwise flushes small responses after the handler returns.
+		err = controller.Flush()
+		if errors.Is(err, http.ErrNotSupported) {
+			return
+		}
+	}
+	if err != nil {
 		g.shared.mu.Lock()
 		g.shared.incomplete = g.shared.draining
 		g.shared.mu.Unlock()

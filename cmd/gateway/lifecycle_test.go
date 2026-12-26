@@ -33,6 +33,116 @@ func TestGatewayHealthWithoutDependencies(t *testing.T) {
 	checkHealth(t, address)
 }
 
+type failedFlush struct{ http.ResponseWriter }
+
+func (failedFlush) FlushError() error { return io.ErrClosedPipe }
+
+func TestGatewayLifecycleAdmissionRace(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+			io.WriteString(w, "hello")
+		case <-r.Context().Done():
+		}
+	}))
+	defer origin.Close()
+	g, err := newGateway(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const clients = 16
+	arrived := make(chan struct{}, clients+1)
+	race := make(chan struct{})
+	late := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Host {
+		case "broken":
+			g.ServeHTTP(failedFlush{w}, r)
+		case "late":
+			arrived <- struct{}{}
+			<-late
+			g.ServeHTTP(w, r)
+		default:
+			arrived <- struct{}{}
+			<-race
+			g.ServeHTTP(w, r)
+		}
+	})
+	server, address := startProductionGateway(t, handler, listener)
+	connect := func(host string) net.Conn {
+		conn, err := net.DialTimeout("tcp", address, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.SetDeadline(time.Now().Add(3 * time.Second))
+		io.WriteString(conn, "GET /artifacts/"+helloDigest+" HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
+		return conn
+	}
+	connect("broken")
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("origin did not start")
+	}
+	connections := []net.Conn{connect("late")}
+	for range clients {
+		connections = append(connections, connect("gateway"))
+	}
+	for range connections {
+		select {
+		case <-arrived:
+		case <-time.After(time.Second):
+			close(late)
+			close(race)
+			t.Fatal("requests did not reach handler")
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- g.drain(server, time.Now().Add(5*time.Second)) }()
+	close(race)
+	waitForListenerClose(t, address, time.Now().Add(time.Second))
+	close(late)
+	close(release)
+	for i, conn := range connections {
+		response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		accepted := i != 0 && response.StatusCode == 200 && string(body) == "hello"
+		rejected := response.StatusCode == 503 && string(body) == "{\"error\":\"gateway_draining\"}\n"
+		if err != nil || !accepted && !rejected {
+			t.Fatalf("admission race: %d %q %v", response.StatusCode, body, err)
+		}
+	}
+	if err := <-done; err == nil || err.Error() != "drain=incomplete" {
+		t.Fatalf("failed flush during drain: %v", err)
+	}
+}
+
+func waitForListenerClose(t *testing.T, address string, deadline time.Time) {
+	t.Helper()
+	for {
+		probe, err := net.DialTimeout("tcp", address, 20*time.Millisecond)
+		if err != nil {
+			return
+		}
+		probe.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("listener still accepting")
+		}
+	}
+}
+
 func TestGatewayLifecycleForcedClose(t *testing.T) {
 	started := make(chan struct{})
 	canceled := make(chan struct{})
@@ -67,16 +177,7 @@ func TestGatewayLifecycleForcedClose(t *testing.T) {
 	deadline := time.Now().Add(150 * time.Millisecond)
 	done := make(chan error, 1)
 	go func() { done <- g.drain(server, deadline) }()
-	for {
-		probe, err := net.DialTimeout("tcp", address, 20*time.Millisecond)
-		if err != nil {
-			break
-		}
-		probe.Close()
-		if time.Now().After(deadline) {
-			t.Fatal("listener still accepting")
-		}
-	}
+	waitForListenerClose(t, address, deadline)
 	for _, path := range []string{"/livez", "/readyz", "/artifacts/" + helloDigest, "/artifacts/" + strings.Repeat("0", 64)} {
 		rec := httptest.NewRecorder()
 		g.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
