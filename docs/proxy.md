@@ -5,7 +5,7 @@ The original strict protocol-normalization probe failed; its evidence remains at
 
 The synthetic peer sends `HTTP/1.1 broken\r\n\r\n`. Instead of the originally required
 `503 proxy_unavailable`, the client receives that malformed line and raises
-`http.client.BadStatusLine`. NGINX logs `upstream sent no valid HTTP/1.0 header`.
+`http.client.BadStatusLine`. The original NGINX error log recorded `upstream sent no valid HTTP/1.0 header`.
 Its native status parser has a legacy HTTP/0.9 fallback; this is not an error
 that `error_page` can normalize. The upstream implementation is visible in
 [NGINX's proxy status parser](https://github.com/nginx/nginx/blob/master/src/http/modules/ngx_http_proxy_module.c).
@@ -38,9 +38,44 @@ user and an ephemeral loopback port automatically.
 Only NGINX publishes a port. Gateways, three independent Redis nodes and the
 origin share an internal network. NGINX additionally joins a frontend bridge so
 Docker can publish its loopback port. Internal health, metrics and control paths
-are never forwarded. This core deployment deliberately precedes the separate
-lifecycle, monitoring and benchmark tickets; the host, proxy and origin remain
-single points of failure. Restarts are manual.
+are never forwarded. The host, proxy and origin remain single points of failure. Restarts are manual.
+
+## Monitoring
+
+Enable the monitoring profile after building the binaries. It adds Prometheus
+on the private network and Grafana on loopback. Open the
+[retrieval dashboard](http://127.0.0.1:3000/d/retrieval) as an anonymous viewer
+on this trusted local demo. Set `ARTIFACTRELAY_GRAFANA_PORT` to change the port.
+
+```sh
+rtk docker compose --profile monitoring up -d --pull never
+rtk docker compose --profile monitoring stop grafana prometheus
+rtk docker compose --profile monitoring down
+```
+
+The gateways and origin expose GET /metrics on their existing listeners.
+One scrape can run at a time per target. Prometheus scrapes every five seconds
+with a one-second timeout and a 2,000-sample ceiling. Use the dashboard for
+rates and trends. Use the private harness for peaks between scrapes. A gateway
+attempt can fail before the origin receives a request.
+
+Prometheus retains blocks for six hours or 128 MiB, whichever limit applies
+first. Check the entire /prometheus volume, including head and WAL, against
+the one-GiB allowance. Compose retains named volumes across down. The Grafana
+database lives under /var/lib/grafana. The dashboard and datasource come from
+read-only provisioning files.
+
+Gateway and origin logs use JSON with local request and shared-work IDs.
+NGINX records status, duration, upstream timing and the connection limit
+result. Native error messages can expose raw targets, so the proxy discards
+them. Each container uses two five-MiB files and a nonblocking one-MiB buffer.
+Records can drop during bursts. Export evidence before expiry or rotation.
+Logs are diagnostic and cannot establish correctness on their own.
+
+Run `rtk python3 tools/monitoring_checks.py` for a fresh, isolated profile
+with the private campaign build. It checks live dashboard queries, limits,
+retention, retrieval during monitoring loss, log rotation and drops. It saves
+evidence under artifacts/ticket11 before removing its own containers and volumes.
 
 ## Proxy contract
 

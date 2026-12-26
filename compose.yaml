@@ -74,6 +74,55 @@ services:
         published: "${ARTIFACTRELAY_API_PORT:-8080}"
         host_ip: 127.0.0.1
     depends_on: [gateway-a, gateway-b]
+  prometheus:
+    <<: *runtime
+    profiles: [monitoring]
+    image: prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    user: nobody
+    environment: {GOMAXPROCS: "1", GOMEMLIMIT: 128MiB}
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777"]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - metrics:/prometheus
+  grafana:
+    <<: *runtime
+    profiles: [monitoring]
+    image: grafana/grafana@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
+    user: "472"
+    networks: [private, frontend]
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.25
+    pids_limit: 256
+    environment:
+      GOMAXPROCS: "1"
+      GOMEMLIMIT: 96MiB
+      GF_LOG_MODE: console
+      GF_PATHS_LOGS: /tmp
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_UNIFIED_ALERTING_ENABLED: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777"]
+    volumes:
+      - grafana:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./config/grafana/dashboards:/dashboards:ro
+    ports:
+      - target: 3000
+        published: "${ARTIFACTRELAY_GRAFANA_PORT:-3000}"
+        host_ip: 127.0.0.1
+    depends_on: [prometheus]
   harness:
     <<: *runtime
     profiles: [checks]
@@ -87,6 +136,10 @@ services:
     volumes:
       - ./tools:/tools:ro
       - ./artifacts/fixtures/corpus:/corpus:ro
+
+volumes:
+  metrics: {}
+  grafana: {}
 
 networks:
   frontend: {}

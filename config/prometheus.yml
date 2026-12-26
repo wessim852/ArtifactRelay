@@ -1,0 +1,18 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 1s
+  sample_limit: 2000
+
+storage:
+  tsdb:
+    retention:
+      time: 6h
+      size: 128MB
+
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      - targets: ["gateway-a:8080", "gateway-b:8080"]
+  - job_name: origin
+    static_configs:
+      - targets: ["origin:8080"]

@@ -520,6 +520,20 @@ func TestGatewayCacheColdThenVerifiedHit(t *testing.T) {
 	if attempts.Load() != 1 {
 		t.Fatalf("origin attempts=%d, want one cold attempt and no warm attempt", attempts.Load())
 	}
+	response, err := http.Get(base + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range []string{`operation="read",result="hit"`, `operation="read",result="miss"`, `operation="write",result="stored"`} {
+		if !strings.Contains(string(data), `artifactrelay_cache_total{node="cache",`+result+"} 1\n") {
+			t.Errorf("missing %s", result)
+		}
+	}
 	if ttl, err := redis.Int(observer.Do("TTL", helloDigest)); err != nil || ttl != -1 {
 		t.Fatalf("cache entry must have no TTL: %d %v", ttl, err)
 	}

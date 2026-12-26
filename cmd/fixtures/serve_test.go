@@ -17,6 +17,24 @@ import (
 	"time"
 )
 
+func TestOriginMetrics(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "corpus")
+	if err := generate(dir); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newOrigin(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/artifacts/secret", nil))
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `artifactrelay_requests_total{route="artifact",status="404"} 1`) || strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("unexpected metrics: %d", w.Code)
+	}
+}
+
 func TestOriginServesVerifiedFixtureBytes(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "corpus")
 	if err := generate(dir); err != nil {

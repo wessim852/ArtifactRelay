@@ -127,7 +127,7 @@ func TestGatewaySharedOverlapAndCancellation(t *testing.T) {
 func (s *sharedRetrievals) start(digest string, load func(context.Context, string) ([]byte, *retrievalError)) (*sharedRetrieval, *retrievalError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.startLocked(digest, load)
+	return s.startLocked(digest, func(ctx context.Context, key string, _ uint64) ([]byte, *retrievalError) { return load(ctx, key) })
 }
 
 func TestSharedRetrievalAbandonedCapacityAndCleanup(t *testing.T) {

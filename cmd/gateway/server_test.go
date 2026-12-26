@@ -1,6 +1,7 @@
 package main
 
 import (
+	"artifactrelay/internal/httpserver"
 	"bufio"
 	"fmt"
 	"io"
@@ -131,7 +132,7 @@ func startProductionGateway(t *testing.T, g http.Handler, listener net.Listener)
 	t.Helper()
 	server := newServer(g)
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(&boundedListener{Listener: listener, slots: make(chan struct{}, 64)}) }()
+	go func() { done <- server.Serve(httpserver.Bounded(listener, 64)) }()
 	t.Cleanup(func() {
 		server.Close()
 		if err := <-done; err != http.ErrServerClosed {
@@ -164,7 +165,7 @@ func TestGatewayNativeSocketAndHeaderLimits(t *testing.T) {
 		}
 	}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(&boundedListener{Listener: listener, slots: make(chan struct{}, 64)}) }()
+	go func() { done <- server.Serve(httpserver.Bounded(listener, 64)) }()
 	defer func() { server.Close(); <-done }()
 	var clients []net.Conn
 	for i := range 64 {

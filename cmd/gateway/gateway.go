@@ -1,6 +1,7 @@
 package main
 
 import (
+	"artifactrelay/internal/telemetry"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 const artifactLimit = 1 << 20
 
 type gateway struct {
+	metrics  *gatewayMetrics
 	caches   map[string]*redisCache
 	ring     ring
 	origin   string
@@ -43,7 +45,8 @@ func newGateway(rawOrigin string) (*gateway, error) {
 			return nil, errors.New("origin port must be between 1 and 65535")
 		}
 	}
-	return &gateway{
+	metrics := newGatewayMetrics()
+	return &gateway{metrics: metrics, shared: sharedRetrievals{metrics: metrics},
 		origin:   "http://" + origin.Host,
 		requests: make(chan struct{}, 32),
 		fetches:  make(chan struct{}, 4),
@@ -68,6 +71,7 @@ func (g *gateway) admit(digest string) (*sharedRetrieval, *retrievalError) {
 	select {
 	case g.requests <- struct{}{}:
 	default:
+		g.metrics.rejections.WithLabelValues("request").Inc()
 		return nil, &retrievalError{503, "overloaded"}
 	}
 	retrieval, failure := g.shared.startLocked(digest, g.retrieveArtifact)
@@ -79,7 +83,7 @@ func (g *gateway) admit(digest string) (*sharedRetrieval, *retrievalError) {
 	return retrieval, nil
 }
 
-func (g *gateway) retrieveArtifact(ctx context.Context, digest string) ([]byte, *retrievalError) {
+func (g *gateway) retrieveArtifact(ctx context.Context, digest string, sharedID uint64) ([]byte, *retrievalError) {
 	var cache *redisCache
 	var owner string
 	if len(g.ring) != 0 {
@@ -92,29 +96,31 @@ func (g *gateway) retrieveArtifact(ctx context.Context, digest string) ([]byte, 
 	}
 	if cache != nil {
 		observe("read+", digest, owner)
-		body, ok := cache.read(ctx, digest)
+		body, result := cache.read(ctx, digest)
+		g.metrics.cacheResult(sharedID, owner, "read", result)
 		observe("read-", digest, owner)
-		if ok {
+		if result == "hit" {
 			observe("hit", digest, owner)
 			return body, nil
 		}
 	}
-	body, failure := g.retrieveOrigin(ctx, digest)
+	body, failure := g.retrieveOrigin(ctx, digest, sharedID)
 	if failure == nil && cache != nil {
 		observe("write+", digest, owner)
-		cache.write(ctx, digest, body)
+		g.metrics.cacheResult(sharedID, owner, "write", cache.write(ctx, digest, body))
 		observe("write-", digest, owner)
 	}
 	return body, failure
 }
 
-func (g *gateway) retrieveOrigin(ctx context.Context, digest string) ([]byte, *retrievalError) {
+func (g *gateway) retrieveOrigin(ctx context.Context, digest string, sharedID uint64) (body []byte, failure *retrievalError) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	select {
 	case g.fetches <- struct{}{}:
 		defer func() { <-g.fetches }()
 	default:
+		g.metrics.rejections.WithLabelValues("origin").Inc()
 		observe("rejected", digest, "")
 		return nil, &retrievalError{503, "overloaded"}
 	}
@@ -127,6 +133,27 @@ func (g *gateway) retrieveOrigin(ctx context.Context, digest string) ([]byte, *r
 		return nil, &retrievalError{500, "internal_error"}
 	}
 	req.Header.Set("Accept-Encoding", "identity")
+	g.metrics.attempts.Inc()
+	active := g.metrics.Active.WithLabelValues("origin")
+	active.Inc()
+	defer active.Dec()
+	started := time.Now()
+	defer func() {
+		result := "internal_error"
+		if failure == nil && body != nil {
+			result = "ok"
+		}
+		if failure != nil {
+			result = failure.code
+			if errors.Is(ctx.Err(), context.Canceled) {
+				result = "canceled"
+			}
+		}
+		g.metrics.originResults.WithLabelValues(result).Inc()
+		elapsed := time.Since(started)
+		g.metrics.originDuration.Observe(elapsed.Seconds())
+		telemetry.Logger.Info("origin_fetch", "shared_id", sharedID, "outcome", result, "duration_us", elapsed.Microseconds())
+	}()
 	observe("origin+", digest, "")
 	defer observe("origin-", digest, "")
 	response, err := g.client.Do(req)
@@ -145,10 +172,13 @@ func (g *gateway) retrieveOrigin(ctx context.Context, digest string) ([]byte, *r
 		return nil, &retrievalError{502, "origin_failure"}
 	}
 	if response.ContentLength > artifactLimit {
+		g.metrics.integrity.WithLabelValues("origin").Inc()
 		return nil, &retrievalError{502, "origin_invalid_artifact"}
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, artifactLimit+1))
+	body, err = io.ReadAll(io.LimitReader(response.Body, artifactLimit+1))
+	g.metrics.Bytes.WithLabelValues("fetched").Add(float64(len(body)))
 	if len(body) > artifactLimit {
+		g.metrics.integrity.WithLabelValues("origin").Inc()
 		return nil, &retrievalError{502, "origin_invalid_artifact"}
 	}
 	if err != nil {
@@ -162,6 +192,7 @@ func (g *gateway) retrieveOrigin(ctx context.Context, digest string) ([]byte, *r
 		return nil, originError(ctx, err)
 	}
 	if hex.EncodeToString(sum[:]) != digest {
+		g.metrics.integrity.WithLabelValues("origin").Inc()
 		return nil, &retrievalError{502, "origin_invalid_artifact"}
 	}
 	return body, nil
@@ -177,7 +208,8 @@ func originError(ctx context.Context, err error) *retrievalError {
 	return &retrievalError{502, "origin_failure"}
 }
 
-func fail(w http.ResponseWriter, r *http.Request, status int, code string) {
+func fail(w *telemetry.Response, r *http.Request, status int, code string) {
+	w.Outcome = code
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Del("Content-Length")
 	w.Header().Set("Content-Type", "application/json")
@@ -188,10 +220,15 @@ func fail(w http.ResponseWriter, r *http.Request, status int, code string) {
 }
 
 func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
-	w := &responseState{ResponseWriter: writer}
+	if g.metrics.Scrape(writer, r) {
+		return
+	}
+	w := g.metrics.Start(writer, r)
+	defer w.Finish(r.Context())
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if recovered == http.ErrAbortHandler || w.committed {
+			if recovered == http.ErrAbortHandler || w.Status != 0 {
+				w.Outcome = "aborted"
 				panic(http.ErrAbortHandler)
 			}
 			fail(w, r, 500, "internal_error")
@@ -258,6 +295,10 @@ func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 		fail(w, r, failure.status, failure.code)
 		return
 	}
+	w.Shared = retrieval.id
+	active := g.metrics.Active.WithLabelValues("request")
+	active.Inc()
+	defer active.Dec()
 	defer g.shared.work.Done()
 	defer func() { <-g.requests }()
 	observe("request+", digest, "")
@@ -283,6 +324,7 @@ func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		w.Outcome = "aborted"
 		g.shared.mu.Lock()
 		g.shared.incomplete = g.shared.draining
 		g.shared.mu.Unlock()

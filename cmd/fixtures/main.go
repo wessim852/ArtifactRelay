@@ -1,6 +1,7 @@
 package main
 
 import (
+	"artifactrelay/internal/telemetry"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -176,7 +177,11 @@ func main() {
 		err = verify(os.Args[2])
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		if os.Args[1] == "serve" {
+			telemetry.Logger.Error("origin stopped")
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(1)
 	}
 	fmt.Println("verified approved 262-artifact synthetic corpus")

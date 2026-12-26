@@ -1,6 +1,8 @@
 package main
 
 import (
+	"artifactrelay/internal/httpserver"
+	"artifactrelay/internal/telemetry"
 	"context"
 	"fmt"
 	"net"
@@ -32,7 +34,7 @@ func run(args []string) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM)
 	defer signal.Stop(stop)
-	fmt.Fprintf(os.Stderr, "configuration_fingerprint=%s membership_version=%d\n", c.fingerprint(), c.MembershipVersion)
+	telemetry.Logger.Info("configuration_fingerprint="+c.fingerprint(), "membership_version", c.MembershipVersion)
 	listener, err := net.Listen("tcp", ":8080")
 	if err != nil {
 		return err
@@ -40,7 +42,7 @@ func run(args []string) error {
 	server := newServer(g)
 	served := make(chan error, 1)
 	go func() {
-		served <- server.Serve(&boundedListener{Listener: listener, slots: make(chan struct{}, 64)})
+		served <- server.Serve(httpserver.Bounded(listener, 64))
 	}()
 	select {
 	case err := <-served:
@@ -70,7 +72,7 @@ func (g *gateway) drain(server *http.Server, deadline time.Time) error {
 			if g.shared.incomplete {
 				return fmt.Errorf("drain=incomplete")
 			}
-			fmt.Fprintln(os.Stderr, "drain=clean")
+			telemetry.Logger.Info("drain=clean")
 			return nil
 		}
 	case <-ctx.Done():
@@ -116,6 +118,7 @@ func newConfiguredGateway(c configuration) (*gateway, error) {
 			return nil, err
 		}
 		g.caches[m.ID] = cache
+		g.metrics.registerNode(m.ID)
 	}
 	return g, nil
 }
@@ -128,7 +131,12 @@ func (g *gateway) closeCaches() {
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		switch err.Error() {
+		case errInvalidVersion.Error(), "drain=incomplete", "drain=forced", "drain=forced cleanup=incomplete":
+			telemetry.Logger.Error(err.Error())
+		default:
+			telemetry.Logger.Error("gateway stopped")
+		}
 		os.Exit(1)
 	}
 }

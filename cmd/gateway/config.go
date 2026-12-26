@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 )
+
+var errInvalidVersion = errors.New("require schema_version=1, algorithm_version=1 and positive membership_version")
 
 type configuration struct {
 	SchemaVersion     int            `json:"schema_version"`
@@ -87,7 +90,7 @@ func checkJSON(d *json.Decoder) error {
 
 func (c configuration) validate() error {
 	if c.SchemaVersion != 1 || c.AlgorithmVersion != 1 || c.MembershipVersion <= 0 {
-		return fmt.Errorf("require schema_version=1, algorithm_version=1 and positive membership_version")
+		return errInvalidVersion
 	}
 	// The approved MVP profile is fixed; configuration cannot silently raise resource caps.
 	if !maps.Equal(c.Limits, map[string]int{"requests": 32, "origin_fetches": 4, "inbound_sockets": 64, "redis_sockets_per_node": 8}) ||

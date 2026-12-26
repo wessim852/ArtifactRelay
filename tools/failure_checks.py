@@ -160,7 +160,7 @@ class Campaign:
     def docker(self, *args):
         return self.command("docker", *args)
 
-    def storage(self, runs, built=False):
+    def storage(self, runs, built=False, monitoring=False):
         images = set(self.docker("compose", "--profile", "checks", "config", "--images").split())
         for name in ("grafana", "prometheus"):
             file = ARTIFACTS / "day1" / f"{name}-pull-002.json"
@@ -176,12 +176,14 @@ class Campaign:
         fixtures = size(ARTIFACTS / "fixtures")
         inventory = self.inventory()
         assert not any(inventory.values()), inventory
-        # A fresh project has no log files or monitoring volumes, and no metrics services.
+        # Account for the optional monitoring profile before creating its volumes.
         usage = {"fixtures": (fixtures, 0, 320), "images": (image_bytes, 0, 4096),
                  "evidence": (evidence, (runs + 1) * self.limit, 256),
                  "scratch": (scratch, 0 if built else 32 * MIB, 512),
                  "build_cache": (cache, 0 if built else 256 * MIB, 2048),
-                 "logs": (0, 90 * MIB, 100), "metrics": (0, 0, 1024), "state": (0, 0, 64)}
+                 "logs": (0, (100 if monitoring else 90) * MIB, 100),
+                 "metrics": (0, 1024 * MIB if monitoring else 0, 1024),
+                 "state": (0, 64 * MIB if monitoring else 0, 64)}
         self.record["post_build_storage" if built else "storage"] = {
             "inventory": inventory, "images": sorted(images), "free_bytes": free, "categories_used_planned_limit_MiB": {
             key: [used / MIB, planned / MIB, limit] for key, (used, planned, limit) in usage.items()}}
@@ -528,7 +530,8 @@ def main():
             campaign.storage(len(scenarios) * args.repeat)
             campaign.record["commit"] = campaign.command("git", "rev-parse", "HEAD").strip()
             inputs = [ROOT / "compose.yaml", ROOT / "go.mod", ROOT / "go.sum",
-                      *(ROOT / "config").glob("*"), *(ROOT / "cmd").rglob("*.go"), *(ROOT / "tools").glob("*.py")]
+                      *(p for p in (ROOT / "config").rglob("*") if p.is_file()),
+                      *(ROOT / "cmd").rglob("*.go"), *(ROOT / "internal").rglob("*.go"), *(ROOT / "tools").glob("*.py")]
             campaign.record["inputs"] = {str(path.relative_to(ROOT)): digest(path) for path in inputs}
             campaign.record["plan"] = {"scenarios": scenarios, "repeats": args.repeat, "load_clients": 128,
                                        "diagnostic_sockets": 8, "client_guard_seconds": 10, "auto_retries": 0}

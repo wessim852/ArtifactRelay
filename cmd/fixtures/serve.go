@@ -1,14 +1,19 @@
 package main
 
 import (
+	"artifactrelay/internal/httpserver"
+	"artifactrelay/internal/telemetry"
 	"encoding/hex"
 	"errors"
+	"github.com/prometheus/client_golang/prometheus"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,9 +22,18 @@ func newOrigin(dir string) (http.Handler, error) {
 		return nil, err
 	}
 	// The verified corpus must stay mounted read-only for the server's lifetime.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	metrics := telemetry.New("origin")
+	var active, peak atomic.Int64
+	metrics.Registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "artifactrelay_origin_peak", Help: "Peak concurrent origin fetches since startup."}, func() float64 { return float64(peak.Load()) }))
+	return http.HandlerFunc(func(writer http.ResponseWriter, r *http.Request) {
+		if metrics.Scrape(writer, r) {
+			return
+		}
+		w := metrics.Start(writer, r)
+		defer w.Finish(r.Context())
 		w.Header().Set("Cache-Control", "no-store")
 		fail := func(status int, code string) {
+			w.Outcome = code
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
 			io.WriteString(w, `{"error":"`+code+`"}`+"\n")
@@ -41,6 +55,12 @@ func newOrigin(dir string) (http.Handler, error) {
 		if !strings.HasPrefix(r.URL.Path, "/artifacts/") || len(decoded) != 32 || err != nil || hex.EncodeToString(decoded) != digest || r.URL.EscapedPath() != r.URL.Path || r.URL.RawQuery != "" || r.URL.ForceQuery {
 			fail(http.StatusNotFound, "not_found")
 			return
+		}
+		current := active.Add(1)
+		defer active.Add(-1)
+		metrics.Active.WithLabelValues("request").Inc()
+		defer metrics.Active.WithLabelValues("request").Dec()
+		for previous := peak.Load(); current > previous && !peak.CompareAndSwap(previous, current); previous = peak.Load() {
 		}
 		file, err := os.Open(filepath.Join(dir, digest))
 		if errors.Is(err, os.ErrNotExist) {
@@ -74,10 +94,15 @@ func serve(dir string) error {
 	server := &http.Server{
 		Addr:              ":8080",
 		Handler:           handler,
+		ErrorLog:          telemetry.ServerErrors,
 		ReadHeaderTimeout: time.Second,
 		WriteTimeout:      5 * time.Second,
 		IdleTimeout:       5 * time.Second,
 		MaxHeaderBytes:    8192,
 	}
-	return server.ListenAndServe()
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	return server.Serve(httpserver.Bounded(listener, 64))
 }

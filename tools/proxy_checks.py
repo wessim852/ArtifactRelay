@@ -555,6 +555,7 @@ def main():
     evidence = {"run": name, "commands": [], "passed": False}
     inputs = ["compose.yaml", "config/nginx.conf", "config/gateway.json", "config/redis.conf",
               "tools/proxy_checks.py", "tools/proxy_fixtures.py"]
+    inputs.extend(str(p.relative_to(root)) for p in (root / "internal").rglob("*.go"))
     evidence["inputs"] = {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in inputs}
     evidence["base_commit"] = subprocess.check_output(["rtk", "git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     checks_passed = False
@@ -686,8 +687,8 @@ def main():
         override.write_text(json.dumps({"services": {"origin": fixture, "gateway-a": peer, "gateway-b": peer}}))
         compose("up", "-d", "--no-deps", "--force-recreate", "--pull", "never", "gateway-a", "gateway-b")
         evidence["peers"] = check("peers")
-        evidence["proxy_limits_log"] = compose("logs", "--no-color", "--tail", "100", "proxy")
-        assert 'limiting connections by zone "admitted"' in evidence["proxy_limits_log"], "64-request gate was masked by upstream socket limits"
+        evidence["proxy_limits_log"] = compose("logs", "--no-color", "--tail", "500", "proxy")
+        assert '"limit":"REJECTED"' in evidence["proxy_limits_log"], "64-request gate was masked by upstream socket limits"
         evidence["peer_resources"] = resources()
         checks_passed = True
     finally:
