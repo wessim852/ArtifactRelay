@@ -67,6 +67,7 @@ func TestGatewaySharedOverlapAndCancellation(t *testing.T) {
 				}
 			}
 			waitForRequests(t, g, 32)
+			checkHealth(t, server.Listener.Addr().String())
 			start := time.Now()
 			response, body := rawRequest(t, server.Listener.Addr().String(), request, "GET")
 			if response.StatusCode != 503 || string(body) != "{\"error\":\"overloaded\"}\n" || time.Since(start) > 250*time.Millisecond {
@@ -121,6 +122,12 @@ func TestGatewaySharedOverlapAndCancellation(t *testing.T) {
 			t.Logf("32 admitted overlapping requests; cancellation=%s; origin attempts=1", scenario)
 		})
 	}
+}
+
+func (s *sharedRetrievals) start(digest string, load func(context.Context, string) ([]byte, *retrievalError)) (*sharedRetrieval, *retrievalError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.startLocked(digest, load)
 }
 
 func TestSharedRetrievalAbandonedCapacityAndCleanup(t *testing.T) {

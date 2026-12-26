@@ -3,15 +3,16 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import uuid
 
 from cache_demo import REDIS_IMAGE
 from origin_demo import GO_IMAGE
 
 
-def main(routing=False, full=True, overload=False):
+def main(routing=False, full=True, overload=False, lifecycle=False):
     root = Path(__file__).resolve().parents[1]
-    ticket = "ticket07" if overload else "ticket05" if routing else "ticket04"
+    ticket = "ticket09" if lifecycle else "ticket07" if overload else "ticket05" if routing else "ticket04"
     name = "artifactrelay-" + ticket + "-" + uuid.uuid4().hex[:12]
     output = root / "artifacts" / ticket / name
     output.mkdir(parents=True)
@@ -59,15 +60,16 @@ def main(routing=False, full=True, overload=False):
             ("focused", ["go", "test", "-mod=readonly", "-race", "-json", "-p=1", "./cmd/gateway",
                          *(["./tools/feasibility"] if overload else []), "-run",
                          "TestGatewayOrigin|TestGatewayNative|TestGatewayRequestAdmission|TestGatewaySlowClient|TestGatewayOverload|TestGatewayCache|TestSharedRetrieval|TestGatewayShared|TestRedis|TestNative|TestDeclared" if overload else
+                         "TestGatewayLifecycle|TestGatewayHealth|TestGatewayShared|TestGatewayNativeSocket|TestRoutingBinaryStartup" if lifecycle else
                          "TestRing|TestConfiguration|TestRouting|TestGatewayCache|TestCacheConfiguration" if routing else
                          "TestGatewayCache|TestCacheConfiguration", "-count=1" if overload else "-count=3",
-                         "-timeout=120s" if overload else "-timeout=40s"]),
+                         "-timeout=120s" if overload or lifecycle else "-timeout=40s"]),
             ("vet", ["go", "vet", "-mod=readonly", "./..."]),
         ]
         if full:
             checks += [("full-suite", ["go", "test", "-mod=readonly", "-race", "-p=1", "-json", "./...", "-count=1", "-timeout=90s"])]
         for label, args in checks:
-            if routing and label == "vet":
+            if routing and not lifecycle and label == "vet":
                 docker("stop", "--time", "1", name + "-redis-b")
                 stopped = runner[:-1] + ["--env", "ARTIFACTRELAY_OWNER_STOPPED=1", GO_IMAGE]
                 log = docker(*stopped, "go", "test", "-mod=readonly", "-race", "-json", "./cmd/gateway", "-run",
@@ -93,4 +95,9 @@ def main(routing=False, full=True, overload=False):
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--lifecycle"]:
+        main(routing=True, lifecycle=True)
+    elif not sys.argv[1:]:
+        main()
+    else:
+        raise SystemExit("usage: python tools/cache_checks.py [--lifecycle]")

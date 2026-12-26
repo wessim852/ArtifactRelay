@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 )
 
 func run(args []string) error {
@@ -24,12 +29,71 @@ func run(args []string) error {
 		return err
 	}
 	defer g.closeCaches()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM)
+	defer signal.Stop(stop)
 	fmt.Fprintf(os.Stderr, "configuration_fingerprint=%s membership_version=%d\n", c.fingerprint(), c.MembershipVersion)
 	listener, err := net.Listen("tcp", ":8080")
 	if err != nil {
 		return err
 	}
-	return newServer(g).Serve(&boundedListener{Listener: listener, slots: make(chan struct{}, 64)})
+	server := newServer(g)
+	served := make(chan error, 1)
+	go func() {
+		served <- server.Serve(&boundedListener{Listener: listener, slots: make(chan struct{}, 64)})
+	}()
+	select {
+	case err := <-served:
+		return err
+	case <-stop:
+		return g.drain(server, time.Now().Add(5*time.Second))
+	}
+}
+
+func (g *gateway) drain(server *http.Server, deadline time.Time) error {
+	g.shared.mu.Lock()
+	g.shared.draining = true
+	g.shared.mu.Unlock()
+
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	done := make(chan struct{})
+	var shutdownErr error
+	go func() {
+		shutdownErr = server.Shutdown(ctx)
+		g.shared.work.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		if shutdownErr == nil && time.Now().Before(deadline) {
+			if g.shared.incomplete {
+				return fmt.Errorf("drain=incomplete")
+			}
+			fmt.Fprintln(os.Stderr, "drain=clean")
+			return nil
+		}
+	case <-ctx.Done():
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		server.Close()
+		g.shared.mu.Lock()
+		for _, retrieval := range g.shared.active {
+			retrieval.cancel()
+		}
+		g.shared.mu.Unlock()
+		g.client.CloseIdleConnections()
+		<-done
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		return fmt.Errorf("drain=forced")
+	case <-time.After(time.Until(deadline.Add(time.Second))):
+		return fmt.Errorf("drain=forced cleanup=incomplete")
+	}
 }
 
 func newConfiguredGateway(c configuration) (*gateway, error) {

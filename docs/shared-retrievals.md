@@ -9,9 +9,9 @@ there is no completed-result or negative cache in the gateway.
 Each admitted caller waits with its own HTTP context and five-second total
 request budget. The shared goroutine owns a separate three-second context, so
 canceling the initiating client, another waiter or every client leaves shared
-work running until completion or its deadline. This accepts bounded unwanted
-work instead of introducing waiter-counting cancellation races. The lifecycle
-follows ADR 0003; graceful shutdown remains the separate Ticket 09 work.
+work running until completion, its deadline or forced shutdown. This accepts
+bounded unwanted work instead of introducing waiter-counting cancellation races.
+The lifecycle follows ADR 0003 and the [gateway drain](private-gateway.md#gateway-lifecycle).
 
 The registry admits at most 32 active digests, including work abandoned by all
 clients. A new digest at capacity returns `503 overloaded` without queuing; an

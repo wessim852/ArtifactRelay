@@ -109,6 +109,40 @@ head; a declared huge length was rejected after 75 wire bytes. The read test all
 one native 4 KiB buffer beyond the bounded entity read and does not claim the
 kernel received only that many bytes.
 
-Detailed adversarial-origin campaigns remain ticket 03, sustained overload
-campaigns ticket 07, proxy behavior ticket 08 and graceful draining ticket 09.
-Race detection and performance benchmarks have not run in this ticket.
+## Gateway lifecycle
+
+On the private listener, GET `/livez` reports HTTP responsiveness. GET
+`/readyz` returns 200 after configuration and ring initialization until drain
+begins. Both return `ok\n` on success. They bypass artifact permits and share
+the 64-socket limit. A full listener can refuse probes. Redis and origin
+failures leave readiness unchanged. NGINX returns 404 for both paths.
+
+SIGTERM changes readiness and closes admission under the same mutex that
+registers shared work. A request that reaches a handler during drain receives
+503 `gateway_draining` for readiness or a valid artifact request. The listener
+and idle connections close, so connection refusal is also expected. Active
+requests and shared work, including work abandoned by every caller, retain
+their original deadlines. At five seconds the gateway closes remaining
+connections and cancels shared work. Cleanup has one second within the
+seven-second Compose stop grace.
+
+The process logs `drain=clean` and exits zero on clean shutdown. A failed
+delivery during drain logs `drain=incomplete`. Forced closure logs
+`drain=forced`, with `cleanup=incomplete` if cleanup times out. Both failure
+outcomes exit nonzero. SIGKILL bypasses shutdown. A manual restart validates
+the configuration again and creates fresh permits, pools and shared work.
+Redis retains cached artifacts across gateway restarts.
+
+Run `rtk python tools/cache_checks.py --lifecycle` for three focused race
+repetitions, vet and the full race suite using disposable Redis nodes. The
+runner saves commands and test events under `artifacts/ticket09/`.
+
+The day-7 lifecycle checks on 2026-12-26 used real SIGTERM and SIGKILL with
+active requests, including a caller that disconnected before SIGTERM. The
+abandoned retrieval populated Redis before exit. A crash interrupted delivery,
+and a fresh client request after restart caused the next origin fetch. A TCP
+listener with a constrained send buffer exercised the five-second delivery
+deadline. A separate 150 ms drain window exercised forced closure while the
+origin was still waiting. The Compose probe verified all 262 artifacts through
+both gateways and NGINX, then served a cached artifact after restarting one
+gateway with the origin stopped.

@@ -144,8 +144,6 @@ def probe():
         cases = [
             ("GET", "/artifacts/" + "0" * 64, {}, 404, "artifact_not_found"),
             ("GET", "/artifacts", {}, 404, "route_not_found"),
-            ("GET", "/livez", {}, 404, "route_not_found"),
-            ("GET", "/readyz", {}, 404, "route_not_found"),
             ("GET", "/metrics", {}, 404, "route_not_found"),
             ("GET", "/__control", {}, 404, "route_not_found"),
             ("GET", "/artifacts/", {}, 400, "invalid_digest"),
@@ -164,6 +162,14 @@ def probe():
         for header in ["Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"]:
             cases.append(("GET", path, {header: "bytes=0-0"}, 400, "unsupported_request_feature"))
         results = []
+        for target in ["/livez", "/readyz"]:
+            result = request(host, target)
+            if host == "proxy":
+                assert_response(result, 404, "route_not_found")
+            else:
+                assert_response(result, 200)
+                assert result["prefix"] == "ok\n", result
+            results.append({"method": "GET", "target": target, **result})
         for method, target, headers, status, code in cases:
             result = request(host, target, method, headers)
             assert_response(result, status, code, sample if status == 200 else None)

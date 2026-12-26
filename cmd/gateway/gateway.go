@@ -59,12 +59,24 @@ func newGateway(rawOrigin string) (*gateway, error) {
 	}, nil
 }
 
-func (g *gateway) retrieve(ctx context.Context, digest string) ([]byte, *retrievalError) {
-	retrieval, failure := g.shared.start(digest, g.retrieveArtifact)
+func (g *gateway) admit(digest string) (*sharedRetrieval, *retrievalError) {
+	g.shared.mu.Lock()
+	defer g.shared.mu.Unlock()
+	if g.shared.draining {
+		return nil, &retrievalError{503, "gateway_draining"}
+	}
+	select {
+	case g.requests <- struct{}{}:
+	default:
+		return nil, &retrievalError{503, "overloaded"}
+	}
+	retrieval, failure := g.shared.startLocked(digest, g.retrieveArtifact)
 	if failure != nil {
+		<-g.requests
 		return nil, failure
 	}
-	return retrieval.wait(ctx)
+	g.shared.work.Add(1)
+	return retrieval, nil
 }
 
 func (g *gateway) retrieveArtifact(ctx context.Context, digest string) ([]byte, *retrievalError) {
@@ -191,6 +203,18 @@ func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 		fail(w, r, 400, "invalid_request_target")
 		return
 	}
+	if r.Method == http.MethodGet && (p == "/livez" || p == "/readyz") {
+		g.shared.mu.Lock()
+		draining := g.shared.draining
+		g.shared.mu.Unlock()
+		if p == "/readyz" && draining {
+			fail(w, r, 503, "gateway_draining")
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, "ok\n")
+		return
+	}
 	if !strings.HasPrefix(p, "/artifacts/") {
 		fail(w, r, 404, "route_not_found")
 		return
@@ -216,14 +240,14 @@ func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	select {
-	case g.requests <- struct{}{}:
-		defer func() { <-g.requests }()
-	default:
-		fail(w, r, 503, "overloaded")
+	retrieval, failure := g.admit(digest)
+	if failure != nil {
+		fail(w, r, failure.status, failure.code)
 		return
 	}
-	body, failure := g.retrieve(ctx, digest)
+	defer g.shared.work.Done()
+	defer func() { <-g.requests }()
+	body, failure := retrieval.wait(ctx)
 	if ctx.Err() != nil {
 		fail(w, r, 504, "retrieval_timeout")
 		return
@@ -236,6 +260,9 @@ func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write(body); err != nil {
+		g.shared.mu.Lock()
+		g.shared.incomplete = g.shared.draining
+		g.shared.mu.Unlock()
 		panic(http.ErrAbortHandler)
 	}
 }

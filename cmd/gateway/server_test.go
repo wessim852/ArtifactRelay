@@ -202,6 +202,7 @@ func TestGatewayNativeSocketAndHeaderLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.SetReadDeadline(start.Add(250 * time.Millisecond))
+	io.WriteString(conn, "GET /readyz HTTP/1.1\r\nHost: gateway\r\n\r\n")
 	var b [1]byte
 	n, err := conn.Read(b[:])
 	conn.Close()

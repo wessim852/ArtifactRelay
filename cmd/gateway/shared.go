@@ -7,19 +7,21 @@ import (
 )
 
 type sharedRetrievals struct {
-	mu     sync.Mutex
-	active map[string]*sharedRetrieval
+	mu         sync.Mutex
+	draining   bool
+	incomplete bool
+	work       sync.WaitGroup
+	active     map[string]*sharedRetrieval
 }
 
 type sharedRetrieval struct {
+	cancel  context.CancelFunc
 	done    chan struct{}
 	body    []byte
 	failure *retrievalError
 }
 
-func (s *sharedRetrievals) start(digest string, load func(context.Context, string) ([]byte, *retrievalError)) (*sharedRetrieval, *retrievalError) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *sharedRetrievals) startLocked(digest string, load func(context.Context, string) ([]byte, *retrievalError)) (*sharedRetrieval, *retrievalError) {
 	if retrieval := s.active[digest]; retrieval != nil {
 		return retrieval, nil
 	}
@@ -29,11 +31,13 @@ func (s *sharedRetrievals) start(digest string, load func(context.Context, strin
 	if s.active == nil {
 		s.active = make(map[string]*sharedRetrieval)
 	}
-	retrieval := &sharedRetrieval{done: make(chan struct{})}
-	s.active[digest] = retrieval
 	// Shared work owns its lifetime even after every HTTP caller leaves.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	retrieval := &sharedRetrieval{done: make(chan struct{}), cancel: cancel}
+	s.active[digest] = retrieval
+	s.work.Add(1)
 	go func() {
+		defer s.work.Done()
 		defer func() {
 			if recover() != nil {
 				retrieval.body, retrieval.failure = nil, &retrievalError{500, "internal_error"}
