@@ -1,0 +1,94 @@
+x-runtime: &runtime
+  read_only: true
+  user: "${ARTIFACTRELAY_UID:-1000}:${ARTIFACTRELAY_GID:-1000}"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 64
+  restart: "no"
+  networks: [private]
+  logging:
+    driver: json-file
+    options:
+      max-size: 5m
+      max-file: "2"
+      mode: non-blocking
+      max-buffer-size: 1m
+
+x-gateway: &gateway
+  <<: *runtime
+  image: golang@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa
+  entrypoint: [/app/gateway]
+  command: [/gateway.json]
+  environment: {GOMAXPROCS: "1", GOMEMLIMIT: 192MiB}
+  mem_limit: 256m
+  memswap_limit: 256m
+  cpus: 1
+  stop_grace_period: 7s
+  volumes:
+    - ${ARTIFACTRELAY_BIN_DIR:-./artifacts/bin}:/app:ro
+    - ./config/gateway.json:/gateway.json:ro
+
+x-redis: &redis
+  <<: *runtime
+  image: redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+  entrypoint: [redis-server]
+  command: [/redis.conf]
+  mem_limit: 256m
+  memswap_limit: 256m
+  cpus: 0.5
+  volumes: [./config/redis.conf:/redis.conf:ro]
+
+services:
+  redis-a: *redis
+  redis-b: *redis
+  redis-c: *redis
+  origin:
+    <<: *runtime
+    image: golang@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa
+    entrypoint: [/app/fixtures]
+    command: [serve, /corpus]
+    environment: {GOMAXPROCS: "1", GOMEMLIMIT: 96MiB}
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.25
+    volumes:
+      - ${ARTIFACTRELAY_BIN_DIR:-./artifacts/bin}:/app:ro
+      - ./artifacts/fixtures/corpus:/corpus:ro
+  gateway-a: *gateway
+  gateway-b: *gateway
+  proxy:
+    <<: *runtime
+    networks: [private, frontend]
+    image: nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    entrypoint: [nginx]
+    command: [-g, "daemon off;"]
+    mem_limit: 32m
+    memswap_limit: 32m
+    cpus: 0.25
+    ulimits:
+      nofile: {soft: 1024, hard: 1024}
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=4m,mode=1777"]
+    volumes: [./config/nginx.conf:/etc/nginx/nginx.conf:ro]
+    ports:
+      - target: 8080
+        published: "${ARTIFACTRELAY_API_PORT:-8080}"
+        host_ip: 127.0.0.1
+    depends_on: [gateway-a, gateway-b]
+  harness:
+    <<: *runtime
+    profiles: [checks]
+    image: python@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+    entrypoint: [python, /tools/proxy_checks.py]
+    command: [probe]
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 2
+    pids_limit: 256
+    volumes:
+      - ./tools:/tools:ro
+      - ./artifacts/fixtures/corpus:/corpus:ro
+
+networks:
+  frontend: {}
+  private:
+    internal: true
