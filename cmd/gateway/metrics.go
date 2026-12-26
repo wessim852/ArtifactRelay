@@ -29,6 +29,8 @@ func newGatewayMetrics() *gatewayMetrics {
 	m.Registry.MustRegister(m.attempts, m.joins, m.originDuration, m.originResults, m.integrity, m.rejections, m.cache, m.sharedStops)
 	m.Bytes.WithLabelValues("fetched")
 	m.rejections.WithLabelValues("cache")
+	m.rejections.WithLabelValues("origin_socket")
+	m.rejections.WithLabelValues("inbound_socket")
 	for _, stage := range []string{"request", "shared", "origin"} {
 		m.Active.WithLabelValues(stage)
 		m.rejections.WithLabelValues(stage)

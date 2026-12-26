@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 
 from monitoring_logs import logs
 from failure_checks import (ARTIFACTS, GATEWAYS, MIB, NODES, ROOT, Campaign,
-                            build, digest, placement, snapshot, verify_trace)
+                            build, digest, placement, snapshot, source_digests, verify_trace)
 
 
 PROFILES = {"proxy": (32, .25), "origin": (128, .25), "prometheus": (256, .5),
@@ -35,16 +35,7 @@ class Monitoring(Campaign):
         assert len(self.record["owned"]["network"]) == 2
         assert self.docker("network", "inspect", self.name + "_private", "--format", "{{.Internal}}").strip() == "true"
         for service, (memory, cpu) in PROFILES.items():
-            fmt = "{{json .HostConfig}}\n{{json .Mounts}}\n{{.Image}}\n{{json .Config.Labels}}"
-            config, mounts, image, labels = self.docker("inspect", "--format", fmt, self.name + "-" + service + "-1").splitlines()
-            config, mounts, labels = map(json.loads, (config, mounts, labels))
-            assert labels["com.docker.compose.project"] == self.name
-            assert labels["com.docker.compose.service"] == service
-            assert config["ReadonlyRootfs"] and not config["Privileged"] and not config["PublishAllPorts"]
-            assert config["Memory"] == config["MemorySwap"] == memory * MIB and config["NanoCpus"] == cpu * 1e9
-            assert config["CapDrop"] == ["ALL"] and "no-new-privileges:true" in config["SecurityOpt"]
-            assert config["LogConfig"] == {"Type": "json-file", "Config": {
-                "max-size": "5m", "max-file": "2", "mode": "non-blocking", "max-buffer-size": "1m"}}
+            _, config, mounts = self.container(self.name + "-" + service + "-1", service, memory, cpu)
             port = {"proxy": "8080/tcp", "grafana": "3000/tcp"}.get(service)
             if port:
                 assert list(config["PortBindings"]) == [port]
@@ -61,6 +52,8 @@ class Monitoring(Campaign):
             limit, peak, quota, *events = self.compose("exec", "-T", service, "cat",
                 "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.peak",
                 "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.events").splitlines()
+            cpu_used = self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/cpu.stat")
+            assert int(cpu_used.splitlines()[0].split()[1]) > 0
             assert int(limit) == memory * MIB and int(peak) <= int(limit) + os.sysconf("SC_PAGE_SIZE")
             q, period = map(int, quota.split())
             assert q / period == cpu
@@ -145,10 +138,7 @@ class Monitoring(Campaign):
     def run_monitoring(self):
         self.storage(1, monitoring=True)
         self.record["commit"] = self.command("git", "rev-parse", "HEAD").strip()
-        files = [ROOT / "compose.yaml", ROOT / "go.mod", ROOT / "go.sum"]
-        for directory in ("cmd", "internal", "config", "tools"):
-            files.extend(p for p in (ROOT / directory).rglob("*") if p.is_file() and p.suffix in (".py", ".go", ".json", ".yml", ".conf"))
-        self.record["inputs"] = {str(p.relative_to(ROOT)): digest(p) for p in files}
+        self.record["inputs"] = source_digests()
         self.record["corpus"] = snapshot()
         build(ROOT, Path(self.env["ARTIFACTRELAY_BIN_DIR"]), self.docker, "-tags=campaign")
         self.storage(1, built=True, monitoring=True)
@@ -184,17 +174,20 @@ class Monitoring(Campaign):
             burst = logs(self, 4000, 0)
             assert burst["first"] == 0 and burst["lost_inside"] + burst["lost_tail"] > 0
             assert self.record["corpus"] == snapshot()
-            self.record["status"] = "passed"
+            assert self.record["inputs"] == source_digests()
         finally:
             self.cleaning = True
             try:
-                self.compose("ps", "-a")
-                self.compose("logs", "--no-color", "--tail", "20", "grafana", "prometheus")
-                self.compose("down", "--volumes", "--remove-orphans")
+                try:
+                    self.compose("ps", "-a")
+                    self.compose("logs", "--no-color", "--tail", "20", "grafana", "prometheus")
+                finally:
+                    self.compose("down", "--volumes", "--remove-orphans")
                 self.record["remaining"] = self.inventory()
                 assert not any(self.record["remaining"].values())
             finally:
                 self.save()
+        self.record["status"] = "passed"
 
 
 if __name__ == "__main__":

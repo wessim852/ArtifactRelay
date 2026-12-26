@@ -43,7 +43,7 @@ func New(service string) *HTTP {
 		Bytes:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "artifactrelay_bytes_total", Help: "Artifact bytes by direction."}, []string{"direction"}),
 		requests:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "artifactrelay_requests_total", Help: "Completed HTTP requests by canonical route and status."}, []string{"route", "status"}),
 		durations: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "artifactrelay_request_duration_seconds", Help: "HTTP handler duration.", Buckets: prometheus.DefBuckets}, []string{"route"}),
-		outcomes:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "artifactrelay_outcomes_total", Help: "HTTP completion outcomes."}, []string{"outcome"}),
+		outcomes:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "artifactrelay_outcomes_total", Help: "HTTP completion outcomes."}, []string{"route", "outcome"}),
 	}
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}), h.requests, h.durations, h.outcomes, h.Active, h.Bytes)
 	h.metrics = promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: 1, DisableCompression: true})
@@ -52,9 +52,9 @@ func New(service string) *HTTP {
 		for _, status := range []string{"0", "200", "400", "404", "405", "413", "500", "502", "503", "504"} {
 			h.requests.WithLabelValues(route, status)
 		}
-	}
-	for _, outcome := range []string{"ok", "aborted", "canceled", "internal_error", "request_body_not_allowed", "invalid_request_target", "gateway_draining", "route_not_found", "method_not_allowed", "invalid_digest", "unsupported_request_feature", "overloaded", "retrieval_timeout", "artifact_not_found", "origin_failure", "origin_invalid_artifact", "not_found", "origin_unavailable"} {
-		h.outcomes.WithLabelValues(outcome)
+		for _, outcome := range []string{"ok", "aborted", "canceled", "internal_error", "request_body_not_allowed", "invalid_request_target", "gateway_draining", "route_not_found", "method_not_allowed", "invalid_digest", "unsupported_request_feature", "overloaded", "retrieval_timeout", "artifact_not_found", "origin_failure", "origin_invalid_artifact", "not_found", "origin_unavailable"} {
+			h.outcomes.WithLabelValues(route, outcome)
+		}
 	}
 	h.Bytes.WithLabelValues("delivered")
 	h.Active.WithLabelValues("request")
@@ -123,6 +123,6 @@ func (w *Response) Finish(ctx context.Context) {
 	h := w.http
 	h.requests.WithLabelValues(w.route, strconv.Itoa(w.Status)).Inc()
 	h.durations.WithLabelValues(w.route).Observe(elapsed.Seconds())
-	h.outcomes.WithLabelValues(w.Outcome).Inc()
+	h.outcomes.WithLabelValues(w.route, w.Outcome).Inc()
 	Logger.Info("request", "service", h.service, "request_id", w.id, "shared_id", w.Shared, "route", w.route, "status", w.Status, "outcome", w.Outcome, "duration_us", elapsed.Microseconds())
 }

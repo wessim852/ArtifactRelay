@@ -12,13 +12,14 @@ import (
 
 var errOverloaded = errors.New("origin socket capacity exhausted")
 
-func originDialer() func(context.Context, string, string) (net.Conn, error) {
+func originDialer(metrics *gatewayMetrics) func(context.Context, string, string) (net.Conn, error) {
 	slots := make(chan struct{}, 4)
 	dialer := &net.Dialer{Timeout: 2 * time.Second, FallbackDelay: -1}
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		select {
 		case slots <- struct{}{}:
 		default:
+			metrics.rejections.WithLabelValues("origin_socket").Inc()
 			return nil, errOverloaded
 		}
 		conn, err := dialer.DialContext(ctx, network, address)

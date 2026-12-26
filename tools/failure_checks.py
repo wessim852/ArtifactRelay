@@ -82,6 +82,13 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def source_digests():
+    inputs = [ROOT / "compose.yaml", ROOT / "go.mod", ROOT / "go.sum",
+              *(p for p in (ROOT / "config").rglob("*") if p.is_file()),
+              *(ROOT / "cmd").rglob("*.go"), *(ROOT / "internal").rglob("*.go"), *(ROOT / "tools").glob("*.py")]
+    return {str(path.relative_to(ROOT)): digest(path) for path in inputs}
+
+
 def snapshot():
     files = {p.name: digest(p) for p in CORPUS.iterdir() if p.is_file() and not p.is_symlink()}
     assert len(files) == 263 and all(key == value for key, value in files.items() if key != "manifest.json")
@@ -265,7 +272,7 @@ class Campaign:
                      'control("localhost", {"hold": False})')
         self.record["admission_barrier"] = {"callers_per_gateway": 16, "digest": key, "acknowledged": True}
 
-    def inspect(self, name, service):
+    def container(self, name, service, memory, cpu):
         fmt = "{{json .HostConfig}}\n{{json .Config.Labels}}\n{{json .Mounts}}\n{{json .State}}\n{{.Id}}"
         config, labels, mounts, state, cid = self.docker("inspect", "--format", fmt, name).splitlines()
         config, labels, mounts, state = map(json.loads, (config, labels, mounts, state))
@@ -273,18 +280,23 @@ class Campaign:
         assert labels["com.docker.compose.service"] == service
         assert config["ReadonlyRootfs"] and not config["Privileged"] and not config["PublishAllPorts"]
         assert config["NetworkMode"] in (self.name + "_private", self.name + "_frontend")
+        assert config["CapDrop"] == ["ALL"] and "no-new-privileges:true" in config["SecurityOpt"]
+        assert config["LogConfig"] == {"Type": "json-file", "Config": {
+            "max-size": "5m", "max-file": "2", "mode": "non-blocking", "max-buffer-size": "1m"}}
+        assert not state["OOMKilled"]
+        assert config["Memory"] == config["MemorySwap"] == memory * MIB and config["NanoCpus"] == cpu * 1e9
+        return cid, config, mounts
+
+    def inspect(self, name, service):
+        memory, cpu = {"harness": (512, 2), "origin": (128, .25), "proxy": (32, .25),
+                       **dict.fromkeys(GATEWAYS, (256, 1)), **dict.fromkeys(NODES, (256, .5))}[service]
+        cid, config, mounts = self.container(name, service, memory, cpu)
         if service == "proxy":
             assert config["PortBindings"]["8080/tcp"][0]["HostIp"] == "127.0.0.1"
         else:
             assert config["NetworkMode"] == self.name + "_private" and not config["PortBindings"]
-        assert config["CapDrop"] == ["ALL"] and "no-new-privileges:true" in config["SecurityOpt"]
-        assert config["LogConfig"]["Config"]["max-size"] == "5m" and config["LogConfig"]["Config"]["max-file"] == "2"
-        assert not state["OOMKilled"]
         assert all(not m["RW"] and m["Type"] == "bind" and Path(m["Source"]).is_relative_to(ROOT)
                    for m in mounts), mounts
-        memory, cpu = {"harness": (512, 2), "origin": (128, .25), "proxy": (32, .25),
-                       **dict.fromkeys(GATEWAYS, (256, 1)), **dict.fromkeys(NODES, (256, .5))}[service]
-        assert config["Memory"] == config["MemorySwap"] == memory * MIB and config["NanoCpus"] == cpu * 1e9
         return cid
 
     def retrieve(self, sample, status, code, attempts, host="proxy"):
@@ -529,10 +541,7 @@ def main():
             campaign.record.update(seed=manifest["seed"], config=config, corpus=before)
             campaign.storage(len(scenarios) * args.repeat)
             campaign.record["commit"] = campaign.command("git", "rev-parse", "HEAD").strip()
-            inputs = [ROOT / "compose.yaml", ROOT / "go.mod", ROOT / "go.sum",
-                      *(p for p in (ROOT / "config").rglob("*") if p.is_file()),
-                      *(ROOT / "cmd").rglob("*.go"), *(ROOT / "internal").rglob("*.go"), *(ROOT / "tools").glob("*.py")]
-            campaign.record["inputs"] = {str(path.relative_to(ROOT)): digest(path) for path in inputs}
+            campaign.record["inputs"] = source_digests()
             campaign.record["plan"] = {"scenarios": scenarios, "repeats": args.repeat, "load_clients": 128,
                                        "diagnostic_sockets": 8, "client_guard_seconds": 10, "auto_retries": 0}
             build(ROOT, Path(tmp), campaign.docker, "-tags=campaign")

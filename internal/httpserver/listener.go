@@ -19,7 +19,8 @@ func (c *Conn) Close() error {
 
 type boundedListener struct {
 	net.Listener
-	slots chan struct{}
+	slots    chan struct{}
+	onReject func()
 }
 
 func (l *boundedListener) Accept() (net.Conn, error) {
@@ -32,11 +33,14 @@ func (l *boundedListener) Accept() (net.Conn, error) {
 		case l.slots <- struct{}{}:
 			return &Conn{Conn: conn, Release: func() { <-l.slots }}, nil
 		default:
+			if l.onReject != nil {
+				l.onReject()
+			}
 			conn.Close()
 		}
 	}
 }
 
-func Bounded(listener net.Listener, capacity int) net.Listener {
-	return &boundedListener{Listener: listener, slots: make(chan struct{}, capacity)}
+func Bounded(listener net.Listener, capacity int, onReject func()) net.Listener {
+	return &boundedListener{Listener: listener, slots: make(chan struct{}, capacity), onReject: onReject}
 }

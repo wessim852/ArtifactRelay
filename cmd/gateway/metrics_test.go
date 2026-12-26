@@ -112,6 +112,7 @@ func TestRetrievalMetrics(t *testing.T) {
 	for _, line := range []string{
 		`artifactrelay_requests_total{route="artifact",status="200"} 1`,
 		`artifactrelay_requests_total{route="artifact",status="502"} 1`,
+		`artifactrelay_outcomes_total{outcome="origin_invalid_artifact",route="artifact"} 1`,
 		`artifactrelay_origin_attempts_total 2`,
 		`artifactrelay_integrity_failures_total{source="origin"} 1`,
 		`artifactrelay_bytes_total{direction="delivered"} 5`,

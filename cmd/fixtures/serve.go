@@ -81,6 +81,7 @@ func newOrigin(dir string) (http.Handler, error) {
 		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 		w.WriteHeader(http.StatusOK)
 		if _, err := io.CopyN(w, file, info.Size()); err != nil {
+			w.Outcome = "aborted"
 			panic(http.ErrAbortHandler)
 		}
 	}), nil
@@ -104,5 +105,5 @@ func serve(dir string) error {
 	if err != nil {
 		return err
 	}
-	return server.Serve(httpserver.Bounded(listener, 64))
+	return server.Serve(httpserver.Bounded(listener, 64, nil))
 }

@@ -42,7 +42,7 @@ func run(args []string) error {
 	server := newServer(g)
 	served := make(chan error, 1)
 	go func() {
-		served <- server.Serve(httpserver.Bounded(listener, 64))
+		served <- server.Serve(httpserver.Bounded(listener, 64, g.metrics.rejections.WithLabelValues("inbound_socket").Inc))
 	}()
 	select {
 	case err := <-served:

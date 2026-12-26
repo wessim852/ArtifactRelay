@@ -59,7 +59,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (job,outcome) (rate(artifactrelay_outcomes_total{outcome!=\"ok\"}[1m]))"
+          "expr": "sum by (job,outcome) (rate(artifactrelay_outcomes_total{route=\"artifact\",outcome!=\"ok\"}[1m]))"
         }
       ]
     },

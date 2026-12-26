@@ -132,7 +132,7 @@ func startProductionGateway(t *testing.T, g http.Handler, listener net.Listener)
 	t.Helper()
 	server := newServer(g)
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(httpserver.Bounded(listener, 64)) }()
+	go func() { done <- server.Serve(httpserver.Bounded(listener, 64, nil)) }()
 	t.Cleanup(func() {
 		server.Close()
 		if err := <-done; err != http.ErrServerClosed {
@@ -165,7 +165,9 @@ func TestGatewayNativeSocketAndHeaderLimits(t *testing.T) {
 		}
 	}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(httpserver.Bounded(listener, 64)) }()
+	go func() {
+		done <- server.Serve(httpserver.Bounded(listener, 64, g.metrics.rejections.WithLabelValues("inbound_socket").Inc))
+	}()
 	defer func() { server.Close(); <-done }()
 	var clients []net.Conn
 	for i := range 64 {
@@ -209,6 +211,11 @@ func TestGatewayNativeSocketAndHeaderLimits(t *testing.T) {
 	conn.Close()
 	if n != 0 || err == nil || time.Since(start) > 250*time.Millisecond {
 		t.Fatal("65th socket was not closed")
+	}
+	metrics := httptest.NewRecorder()
+	g.ServeHTTP(metrics, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(metrics.Body.String(), `artifactrelay_rejections_total{stage="inbound_socket"} 1`) {
+		t.Fatal("missing socket rejection")
 	}
 	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 		t.Fatal("65th socket waited instead of closing")

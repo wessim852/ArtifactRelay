@@ -52,7 +52,7 @@ func newGateway(rawOrigin string) (*gateway, error) {
 		fetches:  make(chan struct{}, 4),
 		client: &http.Client{
 			Transport: &http.Transport{
-				DialContext:            originDialer(),
+				DialContext:            originDialer(metrics),
 				DisableKeepAlives:      true,
 				DisableCompression:     true,
 				MaxResponseHeaderBytes: 8192,
