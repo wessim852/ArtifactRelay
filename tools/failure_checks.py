@@ -217,7 +217,17 @@ class Campaign:
         self.record.setdefault("harnesses", []).append(client)
         try:
             if mode == "faults":
-                self.release_overlap()
+                try:
+                    self.release_overlap()
+                except Exception:
+                    state = json.loads(self.docker("inspect", "--format", "{{json .State}}", client))
+                    self.record["barrier_failure_state"] = state
+                    result = self.docker("logs", client)
+                    error = self.record["commands"][-1]["stderr"] or result
+                    if not state["Running"] and state["ExitCode"] and "AssertionError" in error:
+                        self.record["status"] = prior
+                        raise RuntimeError((mode, state["ExitCode"], error[-500:]))
+                    raise
             status = self.docker("wait", name).strip()
             result = self.docker("logs", name)
             if status != "0":
@@ -247,9 +257,11 @@ class Campaign:
                 time.sleep(.05)
             else:
                 raise TimeoutError(f"admission barrier: {host}")
-        self.record["admission_barrier"] = {"callers_per_gateway": 16, "digest": key}
         self.compose("exec", "-T", "-w", "/tools", "origin", "python", "-c",
-                     'from proxy_checks import control; control("localhost", {"hold": False})')
+                     'from proxy_checks import control, wait_for; '
+                     'wait_for(lambda: control("localhost")["observed"], .5); '
+                     'control("localhost", {"hold": False})')
+        self.record["admission_barrier"] = {"callers_per_gateway": 16, "digest": key, "acknowledged": True}
 
     def inspect(self, name, service):
         fmt = "{{json .HostConfig}}\n{{json .Config.Labels}}\n{{json .Mounts}}\n{{json .State}}\n{{.Id}}"

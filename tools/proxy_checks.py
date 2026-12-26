@@ -301,7 +301,9 @@ def faults(host_release=False):
         started.wait(timeout=5)
         before = wait_for(lambda: (stats if len((stats := control("origin"))["attempts"]) == 2 else None), 1.5)
         assert before["active"] == 2 and len({a["peer"] for a in before["attempts"]}) == 2, before
-        if not host_release:
+        if host_release:
+            control("origin", {"observed": True})
+        else:
             control("origin", {"hold": False})
         responses = [future.result(timeout=5) for future in pending]
         for response in responses:
