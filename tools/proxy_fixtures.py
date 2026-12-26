@@ -60,7 +60,12 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Probe-Backend", socket.gethostname())
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        assert sys.argv[1] == "peer"
+        self.do_GET()
 
     def do_GET(self):
         with state.condition:

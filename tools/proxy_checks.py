@@ -117,7 +117,23 @@ def assert_response(result, status, code=None, artifact=None):
         assert "content-encoding" not in headers and "etag" not in headers, result
 
 
+def assert_head(result, status):
+    assert_response(result, status)
+    headers = {k.lower(): v for k, v in result["headers"].items()}
+    assert result["size"] == 0 and "content-length" not in headers, result
+    assert headers.get("content-type") == "application/json", result
+
+
 def probe():
+    def listening(host):
+        try:
+            with socket.create_connection((host, 8080), timeout=1):
+                return True
+        except OSError:
+            return False
+
+    for host in ["origin", "gateway-a", "gateway-b", "proxy"]:
+        wait_for(lambda: listening(host), 30)
     manifest = json.loads(Path("/corpus/manifest.json").read_text())["artifacts"]
     sample = manifest[0]
     path = "/artifacts/" + sample["sha256"]
@@ -155,15 +171,30 @@ def probe():
                 assert result["headers"].get("Allow") == "GET", result
             results.append({"method": method, "target": target, **result})
         result = request(host, path, "HEAD")
-        assert_response(result, 405)
-        assert result["size"] == 0 and "Content-Length" not in result["headers"], result
+        assert_head(result, 405)
+        assert result["headers"].get("Allow") == "GET", result
+        head_results = []
+        for target, headers, status in [
+            (path + "?", {}, 400),
+            ("/other/../artifacts/" + sample["sha256"], {}, 400),
+            ("/%61rtifacts/" + sample["sha256"], {}, 400),
+            ("/unknown", {}, 404),
+            ("/artifacts", {}, 404),
+            ("/livez", {}, 404),
+            (path + "?", {"Content-Length": "1"}, 413),
+            (path, {"Transfer-Encoding": "chunked"}, 413),
+        ]:
+            result = request(host, target, "HEAD", headers)
+            assert_head(result, status)
+            head_results.append({"target": target, "request_headers": headers, **result})
         for body_header in ["Content-Length: 9", "Transfer-Encoding: chunked"]:
             wire = f"GET {path}?bad HTTP/1.1\r\nHost: test\r\n{body_header}\r\n\r\n".encode()
             result = request(host, path, wire=wire)
             assert_response(result, 413, "request_body_not_allowed")
             assert result["seconds"] < .5, result
             assert result["headers"].get("Connection", "").lower() == "close", result
-        observations[host] = {"verified_artifacts": len(manifest), "edge_cases": results}
+        observations[host] = {"verified_artifacts": len(manifest), "edge_cases": results,
+                              "head_cases": head_results}
     emit(observations)
 
 
@@ -364,10 +395,13 @@ def peers():
         assert sorted(len(s["attempts"]) for s in counts.values()) == [3, 3], counts
         assert len({r["headers"]["X-Probe-Backend"] for r in results}) == 2, results
         observations["round_robin_" + str(status)] = {"responses": results, "peers": counts}
-    for mode in ["drop", "protocol"]:
+    for mode, method in [("drop", "GET"), ("protocol", "GET"), ("drop", "HEAD"), ("protocol", "HEAD")]:
         reset()
-        result = request("proxy", path, headers={"X-Probe-Mode": mode})
-        assert_response(result, 503, "proxy_unavailable")
+        result = request("proxy", path, method, headers={"X-Probe-Mode": mode})
+        if method == "HEAD":
+            assert_head(result, 503)
+        else:
+            assert_response(result, 503, "proxy_unavailable")
         failed = stats()
         assert sum(len(s["attempts"]) for s in failed.values()) == 1, failed
         victim = next(host for host, s in failed.items() if s["attempts"])
@@ -377,15 +411,21 @@ def peers():
         assert len(excluded[victim]["attempts"]) == 1, excluded
         wait_for(lambda: (request("proxy", path)["status"] == 200 and
                           len(control(victim)["attempts"]) > 1), 5)
-        observations[mode] = {"response": result, "single_attempt": failed, "during_exclusion": excluded,
-                              "after_recovery": stats()}
-    reset()
-    result = request("proxy", path, headers={"X-Probe-Mode": "timeout"})
-    assert_response(result, 504, "proxy_timeout")
-    assert 5.75 <= result["seconds"] <= 6.3, result
-    counts = stats()
-    assert sum(len(s["attempts"]) for s in counts.values()) == 1, counts
-    observations["timeout"] = {"response": result, "peers": counts}
+        key = mode if method == "GET" else "head_" + mode
+        observations[key] = {"response": result, "single_attempt": failed, "during_exclusion": excluded,
+                             "after_recovery": stats()}
+    for method in ["GET", "HEAD"]:
+        reset()
+        result = request("proxy", path, method, headers={"X-Probe-Mode": "timeout"})
+        if method == "HEAD":
+            assert_head(result, 504)
+        else:
+            assert_response(result, 504, "proxy_timeout")
+        assert 5.75 <= result["seconds"] <= 6.3, result
+        counts = stats()
+        assert sum(len(s["attempts"]) for s in counts.values()) == 1, counts
+        key = "timeout" if method == "GET" else "head_timeout"
+        observations[key] = {"response": result, "peers": counts}
     reset()
     result = request("proxy", path, headers={"X-Probe-Mode": "committed"})
     assert result["status"] == 200 and result["size"] == 3 and result["prefix"] == "abc", result
@@ -406,12 +446,15 @@ def peers():
         result = request("proxy", path)
         assert_response(result, 503, "proxy_unavailable")
         assert result["seconds"] < .25, result
+        head_excess = request("proxy", path, "HEAD")
+        assert_head(head_excess, 503)
+        assert head_excess["seconds"] < .25, head_excess
         assert sum(len(s["attempts"]) for s in stats().values()) == 64
         for host in hosts:
             control(host, {"hold": False})
         for future in pending:
             assert_response(future.result(timeout=3), 200)
-    observations["64_request_bound"] = {"while_held": before, "excess": result}
+    observations["64_request_bound"] = {"while_held": before, "excess": result, "head_excess": head_excess}
     idle = wait_for(lambda: (s if sum(x["established"] for x in s.values()) == 4 else None)
                     if (s := stats()) else None)
     observations["idle_upstream_sockets"] = idle
@@ -427,11 +470,14 @@ def peers():
         result = request("proxy", path)
         assert_response(result, 503, "proxy_unavailable")
         assert result["seconds"] < .25, result
+        head_excess = request("proxy", path, "HEAD")
+        assert_head(head_excess, 503)
+        assert head_excess["seconds"] < .25, head_excess
         assert len(control(survivor)["attempts"]) == 32
         control(survivor, {"hold": False})
         for future in pending:
             assert_response(future.result(timeout=3), 200)
-    observations["32_upstream_bound"] = {"excess": result, "peers": stats()}
+    observations["32_upstream_bound"] = {"excess": result, "head_excess": head_excess, "peers": stats()}
     reset()
     try:
         request("proxy", path, headers={"X-Probe-Mode": "legacy-status"})

@@ -81,6 +81,15 @@ precedes target guards. An explicit bare `/artifacts` location prevents NGINX's
 automatic slash redirect. Requests without a body, including zero-length bodies,
 proceed to gateway validation; rejected bodies close without draining.
 
+NGINX normally supplies Content-Length for locally rendered HEAD errors. A
+HEAD-only identity `sub_filter` suppresses that generated length on JSON errors,
+including target/body guards and proxy failures. HEAD emits no body to rewrite;
+all other methods use an empty match and bypass the filter. GET artifact bytes,
+JSON bodies and exact success lengths remain unchanged. This uses the pinned
+stock image's existing module, without changing gateway code or the approved
+malformed-status exception. Native parser responses retain their documented
+separate framing behavior.
+
 ## Reproducible checks and evidence
 
 ```sh
@@ -190,3 +199,22 @@ vet passed, and the full race suite passed 474 tests/subtests across three
 packages (477 pass events including package results), with zero failures or
 skips. These are local executed checks; hosted CI and throughput campaigns were
 not run for ticket08.
+
+The HEAD review regression failed before the fix in
+`artifacts/ticket08/artifactrelay-ticket08-9dda2d9a4446/evidence.json` and passed
+with the expanded campaign in
+`artifacts/ticket08/artifactrelay-ticket08-6e9ea1e703b0/evidence.json`.
+Eight HEAD guard/route cases passed through each real gateway and the proxy;
+synthetic drop, invalid-header, timeout and both capacity gates also returned
+bodyless HEAD errors without Content-Length. GET integrity, error JSON,
+no-replay/passive recovery, DNS replacement and socket limits passed again.
+The proxy's post-load peak was 9.52 MiB, all OOM/kill counters remained zero,
+and cleanup completed with unchanged fixture/source hashes. The harness now
+waits for the corpus-verifying origin's listening socket before its first
+artifact request, after a preserved startup-race failure; it does not retry
+artifact requests.
+
+The final Go regression repeat is retained at
+`artifacts/ticket05/artifactrelay-ticket05-d345b23b751b/`: focused race checks,
+three stopped-owner repetitions and vet passed, followed by 474 tests/subtests
+across three packages in the full race suite, with zero skips or failures.
