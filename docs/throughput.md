@@ -20,7 +20,10 @@ The controller checks the original build hashes, service inputs, corpus
 and runtime before starting a fresh deployment. It records a separate
 result linked to the original campaign. The retry gate covers that one
 repetition. The archive retains cumulative Redis error counts by gateway,
-node and operation at each phase boundary. An unexpected error still fails
+node and operation at each phase boundary. It also records cumulative
+rejections by stage and captures Redis error statistics on a cache error.
+These counters can identify a server error or a rejected origin admission.
+They cannot identify the cause of a client-side socket failure. An unexpected error still fails
 the run, even if every successful response passed digest verification.
 
 The controller takes the acceptance lock, builds once and prints a new

@@ -67,7 +67,9 @@ def snapshot(gateways, detail=None):
                 totals[operation + "_error"] += int(value)
                 errors[f"{node} {operation}"] = int(value)
         if detail is not None:
-            detail[host] = {"cache_errors": errors}
+            stages = {key.split('stage="')[1].split('"')[0]: int(value) for key, value in lines.items()
+                      if key.startswith("artifactrelay_rejections_total{") and int(value)}
+            detail[host] = {"cache_errors": errors, "rejections_by_stage": stages}
     assert totals.pop("error", 0) == totals["read_error"] + totals["write_error"]
     totals["pool_exhausted"] -= totals["write_pool_exhausted"]
     if detail is not None:

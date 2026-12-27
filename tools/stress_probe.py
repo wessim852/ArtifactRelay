@@ -81,7 +81,7 @@ def settled(snapshot):
     return True
 
 
-def check_growth(host, samples, final):
+def check_growth(host, samples, final, followup=None):
     width = len(samples) // 3
     assert width > 0, "insufficient samples for a resource trend"
 
@@ -114,6 +114,13 @@ def check_growth(host, samples, final):
             residual = [rss - (free - returned) for rss, free, returned in zip(series, idle, released)]
             if residual[-1] <= residual[0] and allocated[-1] <= max(allocated[:3]):
                 continue
+            if followup and cycles in final:
+                later = followup()
+                if (later[cycles] > final[cycles] and later[heap] < final[heap]
+                        and later[heap] <= max(row[heap] for row in windows[-1])
+                        and later[key] <= max(row[key] for row in windows[-1])):
+                    check_growth(host, samples, later)
+                    continue
         raise AssertionError(("unexplained growth", host, key, series))
 
 

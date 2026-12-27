@@ -19,13 +19,15 @@ class Throughput(unittest.TestCase):
                  'artifactrelay_requests_total{route="artifact",status="503"} 0']
         lines.extend(f'artifactrelay_active{{work="{stage}"}} 0' for stage in ("request", "shared", "origin"))
         lines.extend(['artifactrelay_cache_total{node="cache-a",operation="read",result="error"} 1',
-                      'artifactrelay_cache_total{node="cache-b",operation="write",result="error"} 2'])
+                      'artifactrelay_cache_total{node="cache-b",operation="write",result="error"} 2',
+                      'artifactrelay_rejections_total{stage="origin"} 1'])
         detail = {}
         with patch("throughput_probe.scrape", return_value=lines), patch("latency_probe.scrape", return_value=[
                 'artifactrelay_requests_total{route="artifact",status="200"} 0', 'artifactrelay_origin_peak 0']):
             totals = snapshot(("gateway-a",), detail)
         self.assertEqual((totals["read_error"], totals["write_error"]), (1, 2))
         self.assertEqual(detail["gateway-a"]["cache_errors"], {"cache-a read": 1, "cache-b write": 2})
+        self.assertEqual(detail["gateway-a"]["rejections_by_stage"], {"origin": 1})
 
     def test_concurrent_delivery_uses_wall_time_and_excludes_rejections(self):
         result = summarize([.01, .02, .03, .04], {"proxy_unavailable": 6}, .05)

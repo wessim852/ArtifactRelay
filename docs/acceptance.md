@@ -33,6 +33,12 @@ The probe records gateway activity, goroutines, descriptors and RSS, and
 separately records harness CPU usage and throttling. The controller checks
 the service cgroups and Redis connection counts.
 
+When the RSS trend remains unexplained, the controller keeps the initial
+sample and observes natural GC for up to ten more samples at two-second
+intervals. It requires a new collection, a lower heap allocation, heap and
+RSS within the last load window's peaks and another pass of the growth
+checks. The six-second cleanup limit applies before this observation.
+
 The 10 GiB project allocation and 2 GiB host reserve are checked by the
 controller. The allowances are accounting limits. The image total includes
 shared layers conservatively. Keep the most recent complete campaign and

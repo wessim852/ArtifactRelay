@@ -6,6 +6,20 @@ from stress_probe import check_growth, settled
 
 
 class GateTest(unittest.TestCase):
+    def test_rss_followup_requires_collection_and_settled_heap(self):
+        def sample(rss, heap, gc):
+            return {"process_resident_memory_bytes": rss, "go_memstats_heap_alloc_bytes": heap,
+                    "go_gc_duration_seconds_count": gc, "go_memstats_heap_idle_bytes": 0,
+                    "go_memstats_heap_released_bytes": 0, "go_goroutines": 10, "process_open_fds": 12}
+
+        rows = [sample(10, 2, 1), sample(12, 4, 2), sample(14, 2, 3),
+                sample(16, 5, 4), sample(18, 2, 5), sample(22, 6, 6)]
+        final = sample(21, 7, 6)
+        check_growth("gateway-b", rows, final, followup=lambda: sample(18, 2, 7))
+        for later in (sample(18, 2, 6), sample(18, 7, 7), sample(23, 2, 7)):
+            with self.assertRaises(AssertionError):
+                check_growth("gateway-b", rows, final, followup=lambda: later)
+
     def test_package_without_tests_is_distinct_from_skipped_test(self):
         events = [{"Action": "skip", "Package": "internal/httpserver"},
                   {"Action": "pass", "Package": "cmd/gateway", "Test": "TestGateway"}]

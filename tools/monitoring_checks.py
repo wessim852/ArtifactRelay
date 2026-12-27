@@ -116,7 +116,8 @@ class Monitoring(Campaign):
                 "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.events").splitlines()
             cpu_used = self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/cpu.stat")
             assert int(cpu_used.splitlines()[0].split()[1]) > 0
-            assert int(limit) == memory * MIB and int(peak) <= int(limit) + os.sysconf("SC_PAGE_SIZE")
+            assert int(limit) == memory * MIB and int(peak) <= int(limit) + os.sysconf("SC_PAGE_SIZE"), (
+                service, "memory.peak", int(peak), "memory.max", int(limit))
             q, period = map(int, quota.split())
             assert q / period == cpu
             counters = dict(line.split() for line in events)
@@ -145,6 +146,22 @@ class Monitoring(Campaign):
             assert all(0 <= active == idle <= 8 for active, idle in snapshot["pools"].values()), state
         self.record["redis_clients"] = {n: int(self.counters(n)["connected_clients"]) - 1 for n in NODES}
         assert all(0 <= count <= 16 for count in self.record["redis_clients"].values())
+
+    def post_gc(self, host, final):
+        # Observe natural GC after the six-second cleanup gate has passed.
+        samples = self.record.setdefault("post_gc", {}).setdefault(host, [])
+        cycles = "go_gc_duration_seconds_count"
+        for _ in range(10):
+            time.sleep(2)
+            self.reserve()
+            data = self.compose("exec", "-T", "prometheus", "wget", "-qO-", f"http://{host}:8080/metrics")
+            values = {key: float(value) for key, value in (line.rsplit(" ", 1) for line in data.splitlines()
+                      if line.startswith(("go_memstats_heap_", "go_goroutines ", "process_open_fds ",
+                                          "process_resident_memory_bytes ", cycles + " ")))}
+            samples.append({"elapsed": time.monotonic() - self.record["stress"]["stop"], **values})
+            if values[cycles] > final[cycles]:
+                break
+        return samples[-1]
 
     def prom(self, path):
         data = self.compose("exec", "-T", "prometheus", "wget", "-qO-", "http://127.0.0.1:9090/api/v1/" + path)
@@ -254,6 +271,10 @@ class Monitoring(Campaign):
                                 measured = phases.get("measured", {})
                                 if "counters" in measured:
                                     self.verify_cleanup(measured["stop"])
+                                if any(g["cache_errors"] for phase in phases.values()
+                                       for g in phase.get("gateways", {}).values()):
+                                    self.record["redis_errorstats"] = {
+                                        node: self.redis(node, "INFO", "errorstats") for node in NODES}
                         else:
                             self.probe("latency")
                 finally:
@@ -275,7 +296,8 @@ class Monitoring(Campaign):
                 stress_report = self.record["stress"]
                 final = stress_report["cleanup"][-1]["services"]
                 for host in final:
-                    check_growth(host, [row["services"][host] for row in stress_report["rounds"]], final[host])
+                    check_growth(host, [row["services"][host] for row in stress_report["rounds"]], final[host],
+                                 followup=lambda: self.post_gc(host, final[host]))
                 self.record["status"] = "passed"
                 return
             with self.timeline(), ThreadPoolExecutor(max_workers=1) as pool:
