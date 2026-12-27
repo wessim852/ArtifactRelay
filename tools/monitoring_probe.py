@@ -28,10 +28,10 @@ def fetch(item):
     return response["size"]
 
 
-def ready():
+def ready(gateways=TARGETS[:2]):
     try:
-        return all(request(host, "/readyz")["status"] == 200 for host in TARGETS[:2]) and all(
-            request(host, "/metrics")["status"] == 200 for host in TARGETS)
+        return all(request(host, "/readyz")["status"] == 200 for host in gateways) and all(
+            request(host, "/metrics")["status"] == 200 for host in (*gateways, "origin"))
     except OSError:
         return False
 

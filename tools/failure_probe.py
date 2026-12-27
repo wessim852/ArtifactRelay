@@ -111,5 +111,8 @@ if __name__ == "__main__":
     elif mode == "latency":
         from latency_probe import run
         run()
+    elif mode == "throughput":
+        from throughput_probe import run
+        run(*map(int, args))
     else:
         raise SystemExit("unknown probe")

@@ -1,0 +1,60 @@
+# Gateway throughput
+
+Use the host, images, Go caches and verified corpus described in
+[acceptance](acceptance.md). Run from the repository root with assertions
+enabled. Keep other load tests and builds outside the measurement windows.
+
+```sh
+rtk proxy python3 -m unittest discover -s tools -p 'test_*.py'
+rtk proxy python3 tools/throughput.py
+```
+
+The controller takes the acceptance lock, builds once and prints a new
+directory under `artifacts/ticket15/`. A full campaign takes at least
+14 minutes of load plus deployment and cleanup. Each of 24 runs uses a
+fresh monitored stack with three empty Redis nodes. Each level (1, 8, 32,
+64 clients) alternates one and two gateways for three repetitions. The
+single-gateway configuration removes gateway B from the proxy and scrape
+targets. The same proxy image, limits and request policy apply throughout.
+
+## Reading the results
+
+The harness reads the first 32 one-MiB artifacts from seed 1000. Each
+first GET must produce a miss, store and one origin attempt and request.
+Each immediate repeat must produce a hit alone. Both responses must pass
+the length, header and digest checks. The harness then runs five seconds
+of warm-up and 30 seconds of measured load. Each client cycles through the
+manifest from its own index, waiting for each response before opening a
+fresh connection. The ten-second guard applies to each request. No retry
+is made. Each phase drains outstanding requests before taking counters.
+
+The rate denominator includes drain time. Only verified responses count
+toward requests and bytes per second. The p50, p95 and p99 use nearest
+rank over successful request durations including connection setup and
+body verification. A fast 503 can increase the total request count by
+freeing a client sooner. The report separates gateway overload from proxy
+unavailability. An unexpected response, digest mismatch, unexplained
+cache or origin activity, resource violation or incomplete run blocks
+the campaign. Small samples make the upper percentiles sensitive to a
+few observations. Three repetitions show a range on this host.
+
+The second gateway doubles gateway CPU, request permits and origin
+capacity. The shared proxy still has 0.25 CPU and 64 request slots.
+Compare delivered bytes, p99 and rejections with CPU use and throttling
+across the proxy, gateways, Redis and harness. A flat delivery rate with
+proxy CPU near its quota and frequent throttling suggests proxy pressure.
+Check the harness and host as well. A single busy thread can limit a
+generator below its two-core quota.
+
+The controller samples service cgroups about once per second. Reported
+service CPU and throttling use the first and last samples inside measured
+load. The harness reads its own counters around the phase. Controller CPU
+covers the Python process. Memory peaks cover each container lifetime.
+Origin peak includes prewarming. The separate stress evidence comes from
+the accepted 128-client runs in ticket 13.
+
+`report.md` links to each compressed case record. The campaign record
+contains build and input hashes, manifest entries, ownership, environment,
+commands, storage checks and the repetition summaries. Keep failed and
+incomplete directories for diagnosis. Check the gate before interpreting
+any result.

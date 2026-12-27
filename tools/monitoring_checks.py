@@ -23,6 +23,8 @@ PROFILES = {"proxy": (32, .25), "origin": (128, .25), "prometheus": (256, .5),
 
 
 class Monitoring(Campaign):
+    profiles = PROFILES
+
     def __init__(self, output, binaries):
         super().__init__(output, binaries)
         self.name = "artifactrelay-ticket11-" + uuid.uuid4().hex[:12]
@@ -33,12 +35,12 @@ class Monitoring(Campaign):
 
     def inspect_stack(self):
         self.record["owned"] = self.inventory()
-        assert len(self.record["owned"]["container"]) == 9
+        assert len(self.record["owned"]["container"]) == len(self.profiles)
         assert len(self.record["owned"]["volume"]) == 2
         assert len(self.record["owned"]["network"]) == 2
         assert self.docker("network", "inspect", self.name + "_private", "--format", "{{.Internal}}").strip() == "true"
         self.containers = {}
-        for service, (memory, cpu) in PROFILES.items():
+        for service, (memory, cpu) in self.profiles.items():
             cid, config, mounts = self.container(self.name + "-" + service + "-1", service, memory, cpu)
             self.containers[service] = cid
             port = {"proxy": "8080/tcp", "grafana": "3000/tcp"}.get(service)
@@ -54,7 +56,7 @@ class Monitoring(Campaign):
                        else m["Type"] == "bind" and Path(m["Source"]).is_relative_to(ROOT) for m in mounts)
 
     def descriptors(self):
-        for service in PROFILES:
+        for service in self.profiles:
             limits = self.compose("exec", "-T", service, "cat", "/proc/1/limits")
             files = next(line.split()[3:5] for line in limits.splitlines() if line.startswith("Max open files"))
             if service == "proxy":
@@ -93,6 +95,7 @@ class Monitoring(Campaign):
                 rows.append([time.monotonic() - start, current])
                 if host_load:
                     self.record.setdefault("host_load", []).append(os.getloadavg())
+                    self.record.setdefault("controller", []).append([time.monotonic(), time.process_time()])
                 stop.wait(1)
 
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -106,7 +109,7 @@ class Monitoring(Campaign):
 
     def resources(self):
         self.log_usage()
-        for service, (memory, cpu) in PROFILES.items():
+        for service, (memory, cpu) in self.profiles.items():
             limit, peak, quota, *events = self.compose("exec", "-T", service, "cat",
                 "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.peak",
                 "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.events").splitlines()
@@ -219,24 +222,30 @@ class Monitoring(Campaign):
         self.record["binaries"] = {p.name: digest(p) for p in Path(self.env["ARTIFACTRELAY_BIN_DIR"]).iterdir()}
         self.run_stack()
 
-    def run_stack(self, stress=False, latency=False):
+    def run_stack(self, stress=False, latency=False, throughput=()):
         self.reserve()
         assert not any(self.inventory().values())
         try:
-            self.compose("create", "--pull", "never")
+            if throughput:
+                self.compose("up", "--no-deps", "--no-start", "--pull", "never", *self.profiles)
+            else:
+                self.compose("create", "--pull", "never")
             self.inspect_stack()
-            if not stress and not latency:
+            if not stress and not latency and not throughput:
                 self.seed_retention()
-            self.compose("start")
+            self.compose("start", *(self.profiles if throughput else ()))
             self.port = int(self.compose("port", "grafana", "3000").split(":")[1])
             self.record["status"] = "product-failed"
             self.descriptors()
-            if latency:
+            if latency or throughput:
                 self.record["initial_keys"] = {node: int(self.redis(node, "DBSIZE")) for node in NODES}
                 assert not any(self.record["initial_keys"].values())
                 try:
                     with self.timeline(host_load=True):
-                        self.probe("latency")
+                        if throughput:
+                            self.probe("throughput", *throughput)
+                        else:
+                            self.probe("latency")
                 finally:
                     self.resources()
                 self.record["status"] = "passed"
@@ -283,8 +292,9 @@ class Monitoring(Campaign):
             try:
                 try:
                     self.compose("ps", "-a")
-                    self.compose("logs", "--no-color", "--tail", "20", "grafana", "prometheus", *GATEWAYS, "proxy")
-                    if latency:
+                    gateways = [host for host in GATEWAYS if host in self.profiles]
+                    self.compose("logs", "--no-color", "--tail", "20", "grafana", "prometheus", *gateways, "proxy")
+                    if latency or throughput:
                         self.compose("logs", "--no-color", "--tail", "20", "origin", *NODES)
                 finally:
                     self.compose("down", "--volumes", "--remove-orphans")

@@ -242,12 +242,13 @@ class Campaign:
         client = self.inspect(name, "harness")
         self.record.setdefault("harnesses", []).append(client)
         try:
-            status = self.command("docker", "wait", name, guard=self.reserve if mode == "latency" else None).strip()
+            measured = mode in ("latency", "throughput")
+            status = self.command("docker", "wait", name, guard=self.reserve if measured else None).strip()
             result = self.docker("logs", name)
-            if status == "0" or (mode == "latency" and result):
+            if status == "0" or (measured and result):
                 report = json.loads(result)
-                if mode == "latency":
-                    self.record["latency"] = report
+                if measured:
+                    self.record[mode] = report
             if status != "0":
                 error = self.record["commands"][-1]["stderr"] or result
                 if "AssertionError" in error or "invalid harness resources" in error or "socket leak" in error:

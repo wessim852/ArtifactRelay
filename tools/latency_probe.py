@@ -10,16 +10,16 @@ from monitoring_probe import ready
 from proxy_checks import assert_response, emit, request, scrape, wait_for, work_counters
 
 
-def counters():
+def counters(gateways=None):
     totals = Counter()
-    for gateway in work_counters().values():
+    for gateway in (gateways or work_counters()).values():
         for key, value in gateway.items():
             if key.startswith("artifactrelay_cache_total"):
                 outcome = key.split('result="')[1].split('"')[0]
                 totals[outcome] += value
             elif key == "artifactrelay_origin_attempts_total":
                 totals["attempts"] += value
-            else:
+            elif key == "artifactrelay_coalesced_total":
                 totals["joins"] += value
     origin = dict(line.rsplit(" ", 1) for line in scrape("origin"))
     totals["origin"] = sum(int(value) for key, value in origin.items()
@@ -29,8 +29,9 @@ def counters():
     return totals
 
 
-def measure(items, rows):
-    previous = counters()
+def measure(items, rows, read=None):
+    read = read or counters
+    previous = read()
     assert not any(previous.values()), previous
     for item in items:
         for phase in ("cold", "warm"):
@@ -41,7 +42,7 @@ def measure(items, rows):
             assert_response(result, 200, artifact=item)
             # The origin can finish its accounting just after the last body byte.
             def observed():
-                snapshot = counters()
+                snapshot = read()
                 if snapshot["origin"] >= previous.get("origin", 0) + (phase == "cold"):
                     return snapshot
 
