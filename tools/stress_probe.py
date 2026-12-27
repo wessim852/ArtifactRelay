@@ -6,11 +6,12 @@ import http.client
 import json
 from pathlib import Path
 import socket
+import statistics
 import threading
 import time
 
 import monitoring_probe as metrics
-from proxy_checks import diagnostic_client, emit, load_client
+from proxy_checks import emit, load_client
 
 
 CLIENTS = 128
@@ -27,15 +28,18 @@ def client(index, barrier, artifact):
         conn.sendall(f"GET /artifacts/{artifact['sha256']} HTTP/1.1\r\nHost: proxy\r\n"
                      "Connection: close\r\n\r\n".encode())
         barrier.wait(timeout=5)
+        remaining = 10 - (time.monotonic() - start)
+        assert remaining > 0, "client guard expired"
+        conn.settimeout(remaining)
         if index >= 96:
-            return "churn", 0
+            return "churn", 0, time.monotonic() - start
         response = http.client.HTTPResponse(conn)
         response.begin()
         assert response.getheader("Cache-Control") == "no-store"
         if response.status == 503:
             error = json.loads(response.read(128))["error"]
             assert error in ("overloaded", "proxy_unavailable"), error
-            return error, 0
+            return error, 0, time.monotonic() - start
         assert response.status == 200 and response.length == artifact["size"], response.status
         assert response.getheader("Content-Type") == "application/octet-stream"
         digest = hashlib.sha256()
@@ -51,14 +55,13 @@ def client(index, barrier, artifact):
             if index < 32:
                 time.sleep(.025)
         assert total == artifact["size"] and digest.hexdigest() == artifact["sha256"]
-        return ("slow" if index < 32 else "fast"), total
+        return ("slow" if index < 32 else "fast"), total, time.monotonic() - start
 
 
-@diagnostic_client.reserve()
 def sample():
     result = {}
     for host in metrics.TARGETS:
-        rows = [line.rsplit(" ", 1) for line in metrics.scrape(host)]
+        rows = [line.rsplit(" ", 1) for line in metrics.checked_samples(host)]
         result[host] = {name: float(value) for name, value in rows
                         if name.startswith(("artifactrelay_active", "artifactrelay_origin_attempts_total",
                                             'artifactrelay_requests_total{route="artifact"',
@@ -69,8 +72,11 @@ def sample():
 
 
 def settled(snapshot):
-    return all(value == 0 for service in snapshot.values()
-               for key, value in service.items() if key.startswith("artifactrelay_active"))
+    for host in metrics.TARGETS:
+        stages = ("request",) if host == "origin" else ("request", "shared", "origin")
+        if any(snapshot[host][f'artifactrelay_active{{work="{stage}"}}'] for stage in stages):
+            return False
+    return True
 
 
 def stress(report):
@@ -79,6 +85,7 @@ def stress(report):
     metrics.wait_for(metrics.ready, 30)
     metrics.fetch(artifact)
     report.update(artifact=artifact, baseline=sample(), rounds=[], results=Counter(), bytes=0)
+    durations = {"slow": [], "fast": [], "rejected": []}
     start = time.monotonic()
     with ThreadPoolExecutor(max_workers=CLIENTS) as pool:
         while time.monotonic() - start < DURATION:
@@ -90,7 +97,10 @@ def stress(report):
                 if job.exception() is not None:
                     errors.append((index, repr(job.exception())[:180]))
                     continue
-                outcome, size = job.result()
+                outcome, size, elapsed = job.result()
+                assert elapsed <= 10, (outcome, elapsed)
+                if outcome != "churn":
+                    durations[outcome if size else "rejected"].append(elapsed)
                 counts[outcome] += 1
                 report["bytes"] += size
             report["results"].update(counts)
@@ -107,7 +117,15 @@ def stress(report):
                                                                               "artifactrelay_requests_total"))}
                                                   for host, values in current.items()}})
     stop = time.monotonic()
+    report["stop"] = stop
     report["seconds"] = stop - start
+    report["latency_seconds"] = {}
+    for kind, times in durations.items():
+        if times:
+            ranked = sorted(times)
+            report["latency_seconds"][kind] = {
+                "p50": statistics.median(times), "p95": ranked[(95 * len(times) - 1) // 100],
+                "p99": ranked[(99 * len(times) - 1) // 100], "max": ranked[-1]}
     report["cleanup"] = []
     while True:
         snapshot = sample()
@@ -125,11 +143,25 @@ def stress(report):
     received = sum(v for k, v in snapshot["origin"].items()
                    if k.startswith('artifactrelay_requests_total{route="artifact"'))
     assert attempts == received == 1, (attempts, received)
+    for host in metrics.TARGETS:
+        for key in ("process_open_fds", "go_goroutines", "process_resident_memory_bytes"):
+            values = [row["services"][host][key] for row in report["rounds"]]
+            width = len(values) // 3
+            assert width > 0, "insufficient samples for a resource trend"
+            windows = [statistics.median(values[i * width:(i + 1) * width]) for i in range(3)]
+            if windows[0] < windows[1] < windows[2] < snapshot[host][key]:
+                raise AssertionError(("unexplained growth", host, key, windows, snapshot[host][key]))
+    report["generator"] = dict(line.split() for line in report["rounds"][-1]["cpu"].splitlines())
+    report["generator"]["throttled"] = int(report["generator"]["nr_throttled"]) > 0
 
 
-if __name__ == "__main__":
+def run():
     evidence = {}
     try:
         stress(evidence)
     finally:
         emit(evidence)
+
+
+if __name__ == "__main__":
+    run()

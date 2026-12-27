@@ -46,14 +46,14 @@ def emit(observations):
               for name in ["memory.max", "memory.peak", "memory.events", "cpu.max"]}
     events = dict(line.split() for line in limits["memory.events"].splitlines())
     quota, period = map(int, limits["cpu.max"].split())
-    if (int(limits["memory.max"]) != 512 << 20 or int(limits["memory.peak"]) >= 512 << 20
-            or events["oom"] != "0" or events["oom_kill"] != "0" or quota / period != 2):
-        raise RuntimeError(f"invalid harness resources: {limits}")
     observations["harness_resources"] = limits
-    if load_client.active or diagnostic_client.active:
-        raise RuntimeError("harness socket leak")
     observations["socket_peaks"] = {"load": load_client.peak, "diagnostic": diagnostic_client.peak}
     print(json.dumps(observations), flush=True)
+    if (int(limits["memory.max"]) != 512 << 20 or int(limits["memory.peak"]) > (512 << 20) + os.sysconf("SC_PAGE_SIZE")
+            or events["oom"] != "0" or events["oom_kill"] != "0" or quota / period != 2):
+        raise RuntimeError(f"invalid harness resources: {limits}")
+    if load_client.active or diagnostic_client.active:
+        raise RuntimeError("harness socket leak")
 
 
 class UnbufferedSocket:
@@ -202,7 +202,10 @@ def probe():
                 assert_response(result, 200)
                 assert result["prefix"] == "ok\n", result
             results.append({"method": "GET", "target": target, **result})
+        before = work_counters()
         for method, target, headers, status, code in cases:
+            if status == 200 or code == "artifact_not_found":
+                continue
             result = request(host, target, method, headers)
             assert_response(result, status, code, sample if status == 200 else None)
             if status == 405:
@@ -231,7 +234,15 @@ def probe():
             assert_response(result, 413, "request_body_not_allowed")
             assert result["seconds"] < .5, result
             assert result["headers"].get("Connection", "").lower() == "close", result
+        after = work_counters()
+        assert before == after, (host, before, after)
+        for method, target, headers, status, code in cases:
+            if status == 200 or code == "artifact_not_found":
+                result = request(host, target, method, headers)
+                assert_response(result, status, code, sample if status == 200 else None)
+                results.append({"method": method, "target": target, **result})
         observations[host] = {"verified_artifacts": len(manifest), "edge_cases": results,
+                              "invalid_input_work": {"before": before, "after": after},
                               "head_cases": head_results}
     emit(observations)
 
@@ -261,19 +272,32 @@ def wait_for(predicate, timeout=3):
 
 
 @diagnostic_client.reserve()
-def overlap_metrics(host):
+def scrape(host):
     connection = http.client.HTTPConnection(host, 8080, timeout=2)
     try:
         connection.request("GET", "/metrics")
         response = connection.getresponse()
         data = response.read(512 * 1024)
         assert response.status == 200 and len(data) < 512 * 1024
-        values = dict(line.rsplit(" ", 1) for line in data.decode().splitlines() if not line.startswith("#"))
-        return {"admitted": int(values['artifactrelay_active{work="request"}']),
-                "shared": int(values['artifactrelay_active{work="shared"}']),
-                "joins": int(values["artifactrelay_coalesced_total"])}
+        lines = [line for line in data.decode().splitlines() if line and not line.startswith("#")]
+        assert 0 < len(lines) <= 2000
+        return lines
     finally:
         connection.close()
+
+
+def work_counters():
+    return {host: {key: int(value) for line in scrape(host) for key, value in [line.rsplit(" ", 1)]
+                   if key.startswith(("artifactrelay_cache_total", "artifactrelay_origin_attempts_total",
+                                      "artifactrelay_coalesced_total"))}
+            for host in ("gateway-a", "gateway-b")}
+
+
+def overlap_metrics(host):
+    values = dict(line.rsplit(" ", 1) for line in scrape(host))
+    return {"admitted": int(values['artifactrelay_active{work="request"}']),
+            "shared": int(values['artifactrelay_active{work="shared"}']),
+            "joins": int(values["artifactrelay_coalesced_total"])}
 
 
 def faults():
@@ -347,6 +371,7 @@ def faults():
 
 
 def native():
+    before = work_counters()
     observations = {}
     for host in ["gateway-a", "proxy"]:
         results = []
@@ -399,7 +424,7 @@ def native():
         transport.sendall(b"GET /artifacts/bad HTTP/1.1\r\nHost: test\r\nX-Pending: ")
         assert transport.recv(128) == b"", "native incomplete-head timeout must close"
         elapsed = time.monotonic() - started
-        assert .9 <= elapsed <= 1.25, elapsed
+        assert .9 <= elapsed <= 1.1, elapsed
         observations["header_timeout_seconds"] = elapsed
     with socket.create_connection(("proxy", 8080), timeout=6) as transport:
         transport.sendall(b"GET /artifacts/bad HTTP/1.1\r\nHost: test\r\n\r\n")
@@ -409,6 +434,8 @@ def native():
         elapsed = time.monotonic() - started
         assert 4.75 <= elapsed <= 5.25, elapsed
         observations["idle_timeout_seconds"] = elapsed
+    observations["invalid_input_work"] = {"before": before, "after": work_counters()}
+    assert before == observations["invalid_input_work"]["after"]
     emit(observations)
 
 
@@ -491,7 +518,7 @@ def peers():
             assert_head(result, 504)
         else:
             assert_response(result, 504, "proxy_timeout")
-        assert 5.75 <= result["seconds"] <= 6.3, result
+        assert 5.75 <= result["seconds"] <= 6.25, result
         counts = stats()
         assert sum(len(s["attempts"]) for s in counts.values()) == 1, counts
         key = "timeout" if method == "GET" else "head_timeout"

@@ -102,12 +102,11 @@ if __name__ == "__main__":
         native()
     elif mode == "recovery":
         recovery(*args)
+    elif mode == "monitoring":
+        from monitoring_probe import run
+        run(args[0])
     elif mode == "stress":
-        from stress_probe import stress
-        report = {}
-        try:
-            stress(report)
-        finally:
-            emit(report)
+        from stress_probe import run
+        run()
     else:
         raise SystemExit("unknown probe")

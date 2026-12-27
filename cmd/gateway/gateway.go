@@ -221,6 +221,7 @@ func fail(w *telemetry.Response, r *http.Request, status int, code string) {
 
 func (g *gateway) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 	if g.metrics.Scrape(writer, r) {
+		observeState(g)
 		return
 	}
 	w := g.metrics.Start(writer, r)

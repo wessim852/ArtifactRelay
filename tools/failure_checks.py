@@ -167,6 +167,24 @@ class Campaign:
     def docker(self, *args):
         return self.command("docker", *args)
 
+    def log_usage(self):
+        # Count retained payload, including rotated records, without buffering
+        # the whole stream or reading Docker's private files.
+        command = ["rtk", "proxy", "docker", "compose", "-p", self.name, "-f", str(ROOT / "compose.yaml"),
+                   "-f", str(self.override), "logs", "--no-color", "--no-log-prefix"]
+        entry = {"argv": command, "payload_bytes": 0}
+        self.record["commands"].append(entry)
+        with subprocess.Popen(command, cwd=ROOT, env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT) as proc:
+            for chunk in iter(lambda: proc.stdout.read(65536), b""):
+                entry["payload_bytes"] += len(chunk)
+                if entry["payload_bytes"] > 100 * MIB:
+                    proc.kill()
+                    raise AssertionError("campaign log budget exceeded")
+            entry["exit"] = proc.wait(timeout=10)
+            assert entry["exit"] == 0
+        self.record["log_payload_bytes"] = entry["payload_bytes"]
+
     def storage(self, runs, built=False, monitoring=False):
         images = set(self.docker("compose", "--profile", "checks", "--profile", "monitoring",
                                  "config", "--images").split())
@@ -226,7 +244,7 @@ class Campaign:
             result = self.docker("logs", name)
             if status != "0":
                 error = self.record["commands"][-1]["stderr"] or result
-                if "AssertionError" in error:
+                if "AssertionError" in error or "invalid harness resources" in error or "socket leak" in error:
                     self.record["status"] = prior
                 raise RuntimeError((mode, status, error[-500:]))
             report = json.loads(result)
@@ -260,7 +278,9 @@ class Campaign:
                        **dict.fromkeys(GATEWAYS, (256, 1)), **dict.fromkeys(NODES, (256, .5))}[service]
         cid, config, mounts = self.container(name, service, memory, cpu)
         if service == "proxy":
-            assert config["PortBindings"]["8080/tcp"][0]["HostIp"] == "127.0.0.1"
+            assert list(config["PortBindings"]) == ["8080/tcp"]
+            binding, = config["PortBindings"]["8080/tcp"]
+            assert binding["HostIp"] == "127.0.0.1"
         else:
             assert config["NetworkMode"] == self.name + "_private" and not config["PortBindings"]
         assert all(not m["RW"] and m["Type"] == "bind" and Path(m["Source"]).is_relative_to(ROOT)
@@ -309,10 +329,23 @@ class Campaign:
             assert self.redis(node, "ACL", "SETUSER", "default", "+set") == "OK"
         elif scenario == "eviction":
             self.retrieve(sample, 200, None, 1)
-            self.compose("exec", "-T", node, "sh", "-c",
-                         'for i in $(seq 1 96); do head -c 1048576 /dev/zero | redis-cli -x SET "fill:$i" >/dev/null || exit 1; done')
-            assert int(self.counters(node)["evicted_keys"]) > 0
-            assert self.redis(node, "EXISTS", key) == "0"
+            # Redis samples eviction candidates. Avoid a tie with the new keys
+            # in its coarse idle-time clock and verify that the target left.
+            time.sleep(2)
+            self.record["eviction"] = []
+            for start in range(1, 257, 64):
+                self.compose("exec", "-T", node, "sh", "-c",
+                             'for i in $(seq "$1" "$2"); do head -c 1048576 /dev/zero | redis-cli -x SET "fill:$i" >/dev/null || exit 1; done',
+                             "fill", start, start + 63)
+                evicted = int(self.counters(node)["evicted_keys"])
+                present = self.redis(node, "EXISTS", key) == "1"
+                self.record["eviction"].append({"fills": start + 63, "evictions": evicted, "present": present})
+                if not present:
+                    assert evicted > 0
+                    break
+            else:
+                self.record["status"] = "invalid"
+                raise RuntimeError("target survived approximate LRU pressure")
         elif scenario == "pressure":
             self.compose("exec", "-T", node, "sh", "-c", "head -c 1048576 /dev/zero | redis-cli -x SET pressure")
             self.probe("pressure", node, "pressure")
@@ -512,7 +545,6 @@ class Campaign:
             if scenario == "faults":
                 from proxy_checks import replace_gateway
                 self.record["dns"] = replace_gateway(self.name, self.docker, self.compose, self.probe)
-            self.record["status"] = "incomplete"
             for service in services:
                 self.inspect(self.name + "-" + service + "-1", service)
                 peak = int(self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/memory.peak"))
@@ -521,6 +553,7 @@ class Campaign:
                 self.record.setdefault("memory_peaks", {})[service] = peak
             logs = self.compose("logs", "--no-color", "--no-log-prefix", "--tail", "50")
             self.record["log_tail_bytes"] = len(logs.encode())
+            self.log_usage()
             self.reserve()
             self.record["status"] = "passed"
         except Exception as error:

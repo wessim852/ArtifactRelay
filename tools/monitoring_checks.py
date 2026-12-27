@@ -43,7 +43,8 @@ class Monitoring(Campaign):
             port = {"proxy": "8080/tcp", "grafana": "3000/tcp"}.get(service)
             if port:
                 assert list(config["PortBindings"]) == [port]
-                assert config["PortBindings"][port][0]["HostIp"] == "127.0.0.1"
+                binding, = config["PortBindings"][port]
+                assert binding["HostIp"] == "127.0.0.1"
             else:
                 assert not config["PortBindings"] and config["NetworkMode"] == self.name + "_private"
             writable = {"prometheus": "/prometheus", "grafana": "/var/lib/grafana"}.get(service)
@@ -101,6 +102,7 @@ class Monitoring(Campaign):
         assert len(rows) >= 2
 
     def resources(self):
+        self.log_usage()
         for service, (memory, cpu) in PROFILES.items():
             limit, peak, quota, *events = self.compose("exec", "-T", service, "cat",
                 "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.peak",
@@ -114,8 +116,22 @@ class Monitoring(Campaign):
             assert counters["oom"] == counters["oom_kill"] == "0", (service, counters)
         for service, path, budget in (("prometheus", "/prometheus", 1024), ("grafana", "/var/lib/grafana", 64)):
             data = self.compose("exec", "-T", service, "du", "-ak", path)
-            assert int(data.splitlines()[-1].split()[0]) <= budget * 1024
+            used = int(data.splitlines()[-1].split()[0])
+            self.record.setdefault("volume_kib", {})[service] = used
+            assert used <= budget * 1024
         self.reserve()
+
+    def verify_cleanup(self):
+        report = self.record["stress"]
+        state = self.record["cleanup_state"] = {}
+        for host in GATEWAYS:
+            snapshot = json.loads(self.compose("exec", "-T", host, "cat", "/events/state"))
+            elapsed = time.monotonic() - report["stop"]
+            state[host] = {"elapsed": elapsed, **snapshot}
+            assert 0 <= elapsed <= 6, (host, elapsed)
+            assert snapshot["registry"] == snapshot["requests"] == snapshot["origin"] == 0, state
+            assert set(snapshot["pools"]) == {"cache-a", "cache-b", "cache-c"}
+            assert all(0 <= active == idle <= 8 for active, idle in snapshot["pools"].values()), state
 
     def prom(self, path):
         data = self.compose("exec", "-T", "prometheus", "wget", "-qO-", "http://127.0.0.1:9090/api/v1/" + path)
@@ -173,8 +189,7 @@ class Monitoring(Campaign):
                 self.record["queries"].append({"expr": query["expr"], "frames": result["frames"]})
 
     def probe_metrics(self, mode):
-        return json.loads(self.compose("run", "--rm", "-T", "--no-deps", "--pull", "never",
-                          "--entrypoint", "python", "harness", "/tools/monitoring_probe.py", mode))
+        return self.probe("monitoring", mode)
 
     def verify_work(self):
         owner = placement(json.loads((ROOT / "config/gateway.json").read_text()))
@@ -213,6 +228,7 @@ class Monitoring(Campaign):
             if stress:
                 with self.timeline():
                     self.record["stress"] = self.probe("stress")
+                self.verify_cleanup()
                 self.resources()
                 self.record["redis_clients"] = {n: int(self.counters(n)["connected_clients"]) - 1 for n in NODES}
                 assert all(0 <= count <= 16 for count in self.record["redis_clients"].values())

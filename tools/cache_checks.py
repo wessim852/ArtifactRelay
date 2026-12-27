@@ -1,4 +1,5 @@
 """Run cache, routing or overload race checks against owned Redis."""
+import gzip
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,11 @@ from cache_demo import REDIS_IMAGE
 from origin_demo import GO_IMAGE
 
 
-def main(routing=False, full=True, overload=False, lifecycle=False, acceptance=None):
+class GoFailure(RuntimeError):
+    pass
+
+
+def main(routing=False, full=True, overload=False, lifecycle=False, acceptance=None, reserve=None):
     root = Path(__file__).resolve().parents[1]
     ticket = "ticket09" if lifecycle else "ticket07" if overload else "ticket05" if routing else "ticket04"
     name = "artifactrelay-" + ticket + "-" + uuid.uuid4().hex[:12]
@@ -20,18 +25,26 @@ def main(routing=False, full=True, overload=False, lifecycle=False, acceptance=N
 
     def docker(*args):
         command = ["rtk", "proxy", "docker", *map(str, args)]
-        result = subprocess.run(command, capture_output=True, text=True)
-        commands.append({"command": command, "exit": result.returncode,
-                         "stdout": result.stdout, "stderr": result.stderr})
         if acceptance:
-            import gzip
-            with gzip.open(output / "commands.json.gz", "wt") as stream:
-                json.dump(commands, stream)
+            from failure_checks import execute, MIB
+            reserve()
+            code, stdout, stderr = execute(command, os.environ, 2 * MIB)
+        else:
+            result = subprocess.run(command, capture_output=True, text=True)
+            code, stdout, stderr = result.returncode, result.stdout, result.stderr
+        commands.append({"command": command, "exit": code, "stdout": stdout, "stderr": stderr})
+        if acceptance:
+            data = gzip.compress(json.dumps(commands).encode())
+            if len(data) > 2 * MIB:
+                raise RuntimeError("Go evidence budget exhausted")
+            (output / "commands.json.gz").write_bytes(data)
         else:
             (output / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
-        if result.returncode:
-            raise RuntimeError(result.stderr or result.stdout)
-        return result.stdout
+        if code:
+            if acceptance and ('"Action":"fail"' in stdout or 'WARNING: DATA RACE' in stderr):
+                raise GoFailure("Go test failed. See " + str(output / "commands.json.gz"))
+            raise RuntimeError(stderr or stdout[-500:])
+        return stdout
 
     created = []
     try:

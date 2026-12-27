@@ -3,11 +3,36 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"sync"
 	"time"
 )
+
+// The stress controller reads this private snapshot from tmpfs after clients
+// stop. The host checks the snapshot within the monotonic cleanup window.
+func observeState(g *gateway) {
+	trace.Lock()
+	defer trace.Unlock()
+	g.shared.mu.Lock()
+	active := len(g.shared.active)
+	g.shared.mu.Unlock()
+	pools := make(map[string][2]int, len(g.caches))
+	for node, cache := range g.caches {
+		stats := cache.pool.Stats()
+		pools[node] = [2]int{stats.ActiveCount, stats.IdleCount}
+	}
+	data, err := json.Marshal(map[string]any{
+		"registry": active, "requests": len(g.requests),
+		"origin": len(g.fetches), "pools": pools,
+	})
+	if err == nil {
+		if os.WriteFile("/events/state.tmp", data, 0600) == nil {
+			os.Rename("/events/state.tmp", "/events/state")
+		}
+	}
+}
 
 var trace struct {
 	sync.Mutex

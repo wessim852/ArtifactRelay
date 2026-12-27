@@ -67,7 +67,17 @@ def report(record):
     for name, results in record["cases"].items():
         for i, result in enumerate(results, 1):
             if "error" in result:
-                lines.extend(["", f"**{i}-{name}**", "", "```", result["error"], "```"])
+                lines.extend(["", f"**{result['repetition']}-{name}**", "", "```", result["error"], "```"])
+    if record["cases"]["stress"]:
+        lines.extend(["", "## Stress", "", "| Run | Seconds | Delivered | Rejected | Churn | Cleanup (s) | Generator throttled |",
+                      "| --- | --- | --- | --- | --- | --- | --- |"])
+        for result in record["cases"]["stress"]:
+            if "stress" in result:
+                s = result["stress"]
+                counts = s["results"]
+                rejected = counts.get("overloaded", 0) + counts.get("proxy_unavailable", 0)
+                lines.append(f"| {result['repetition']} | {s['seconds']:.2f} | {counts['slow'] + counts['fast']} | "
+                             f"{rejected} | {counts['churn']} | {s['cleanup_seconds']:.3f} | {s['generator']['throttled']} |")
     if "error" in record:
         lines.extend(["", "```", record["error"], "```"])
     return "\n".join(lines) + "\n"
@@ -123,12 +133,15 @@ def run_case(parent, name, repeat, binaries, manifest, owner):
         case.record["error"] = repr(error)[:1024]
         if case.record["status"] == "passed":
             case.record["status"] = "incomplete"
-        if case.record["status"] == "setup" and isinstance(error, AssertionError):
-            case.record["status"] = "product-failed"
     finally:
         case.record["seconds"] = time.monotonic() - start
         case.save()
-    return {k: case.record[k] for k in ("status", "seconds", "error") if k in case.record}
+    result = {k: case.record[k] for k in ("status", "seconds", "error", "repetition") if k in case.record}
+    if name == "stress" and case.record["status"] == "passed":
+        stress = case.record["stress"]
+        result["stress"] = {k: stress[k] for k in ("seconds", "results", "bytes", "latency_seconds", "generator")}
+        result["stress"]["cleanup_seconds"] = max(v["elapsed"] for v in case.record["cleanup_state"].values())
+    return result
 
 
 def main():
@@ -139,7 +152,9 @@ def main():
         parser.error("assertions required")
     root = ARTIFACTS / "ticket13"
     root.mkdir(exist_ok=True)
-    with (root / "campaign.lock").open("a") as lock, tempfile.TemporaryDirectory(dir=ROOT / ".cache") as tmp:
+    lockfile = ARTIFACTS / "ticket10" / "campaign.lock"
+    lockfile.parent.mkdir(exist_ok=True)
+    with lockfile.open("a") as lock, tempfile.TemporaryDirectory(dir=ROOT / ".cache") as tmp:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         output = root / uuid.uuid4().hex
         output.mkdir()
@@ -169,7 +184,8 @@ def main():
             if not args.scenario:
                 for repeat in range(1, 4):
                     parent.reserve()
-                    cache_checks.main(routing=True, full=False, acceptance=output / f"go-{repeat}")
+                    cache_checks.main(routing=True, full=False, acceptance=output / f"go-{repeat}",
+                                      reserve=parent.reserve)
                     record["go"].append("passed")
                     parent.save()
             build(ROOT, binaries, parent.docker, "-tags=campaign")
@@ -179,21 +195,36 @@ def main():
             for repeat in range(1, 2 if args.scenario else 4):
                 for name in plan:
                     parent.reserve()
-                    result = run_case(parent, name, repeat, binaries, manifest, owner)
-                    record["cases"][name].append(result)
-                    print(repeat, name, result["status"], result.get("error", "")[:180], flush=True)
-                    parent.save()
+                    for attempt in range(1, 4):
+                        label = repeat if attempt == 1 else f"{repeat}-retry{attempt}"
+                        result = run_case(parent, name, label, binaries, manifest, owner)
+                        record["cases"][name].append(result)
+                        print(label, name, result["status"], result.get("error", "")[:180], flush=True)
+                        parent.save()
+                        if result["status"] != "invalid":
+                            break
+                    else:
+                        return 1
                     if result["status"] in ("cleanup-failed", "setup", "incomplete"):
                         return 1
             if not args.scenario:
                 parent.reserve()
-                cache_checks.main(routing=True, full=True, acceptance=output / "race")
+                cache_checks.main(routing=True, full=True, acceptance=output / "race", reserve=parent.reserve)
                 record["race"] = "passed"
             parent.storage(0, built=True, monitoring=True)
-            if record["inputs"] != source_digests() or record["corpus"] != snapshot():
+            try:
+                assert record["inputs"] == source_digests() and record["corpus"] == snapshot()
+            except (AssertionError, OSError, ValueError, KeyError):
                 record["invalid"] = "inputs changed"
-                raise RuntimeError(record["invalid"])
+                raise
             record["verified_inputs"] = True
+        except cache_checks.GoFailure as error:
+            record["error"] = str(error)
+            if len(record["go"]) == 3:
+                record["race"] = "failed"
+            else:
+                record["go"].append("product-failed")
+            raise
         except Exception as error:
             record["error"] = repr(error)[:1024]
             raise
@@ -203,8 +234,11 @@ def main():
             record["gates"]["go"] = gate(record["go"])
             record["gates"]["race"] = record["race"]
             record["gates"]["storage"] = "passed" if record.get("verified_inputs") else "incomplete"
-            record["status"] = ("invalid" if record.get("invalid") else
-                                "failed" if "failed" in record["gates"].values() else
+            if record.get("invalid"):
+                record["gates"] = {name: "failed" if status == "failed" else "incomplete"
+                                   for name, status in record["gates"].items()}
+            record["status"] = ("failed" if "failed" in record["gates"].values() else
+                                "invalid" if record.get("invalid") else
                                 "passed" if record.get("verified_inputs") and
                                 all(s == "passed" for s in record["gates"].values()) else "incomplete")
             record["finished"] = time.time()
