@@ -10,11 +10,11 @@ from cache_demo import REDIS_IMAGE
 from origin_demo import GO_IMAGE
 
 
-def main(routing=False, full=True, overload=False, lifecycle=False):
+def main(routing=False, full=True, overload=False, lifecycle=False, acceptance=None):
     root = Path(__file__).resolve().parents[1]
     ticket = "ticket09" if lifecycle else "ticket07" if overload else "ticket05" if routing else "ticket04"
     name = "artifactrelay-" + ticket + "-" + uuid.uuid4().hex[:12]
-    output = root / "artifacts" / ticket / name
+    output = acceptance or root / "artifacts" / ticket / name
     output.mkdir(parents=True)
     commands = []
 
@@ -23,7 +23,12 @@ def main(routing=False, full=True, overload=False, lifecycle=False):
         result = subprocess.run(command, capture_output=True, text=True)
         commands.append({"command": command, "exit": result.returncode,
                          "stdout": result.stdout, "stderr": result.stderr})
-        (output / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
+        if acceptance:
+            import gzip
+            with gzip.open(output / "commands.json.gz", "wt") as stream:
+                json.dump(commands, stream)
+        else:
+            (output / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
         if result.returncode:
             raise RuntimeError(result.stderr or result.stdout)
         return result.stdout
@@ -66,10 +71,28 @@ def main(routing=False, full=True, overload=False, lifecycle=False):
                          "-timeout=120s" if overload or lifecycle else "-timeout=40s"]),
             ("vet", ["go", "vet", "-mod=readonly", "./..."]),
         ]
-        if full:
+        if acceptance:
+            timing = ("TestGatewayCacheStallBudget|TestGatewayOriginDeadline|TestGatewayOriginBudget"
+                      "|TestGatewayRejectsVerifiedCandidateAfterOriginDeadline|TestGatewayOverloadIncomingTimeouts"
+                      "|TestGatewayOverloadSlowDeliveryCleanup|TestSharedRetrievalDeadlineAndCompletionRaces")
+            stateful = ("TestGatewayShared|TestSharedRetrievalAbandoned|TestGatewayOriginCapacity"
+                        "|TestGatewayRequestAdmission|TestGatewayNativeSocket|TestGatewayCache"
+                        "|TestGatewayOverload|TestGatewayLifecycle|TestGatewaySlowClient"
+                        "|TestGatewayUnexpectedFailure|TestGatewayRefusedOrigin|TestGatewayDoesNotDeliver"
+                        "|TestRetrievalDuringSaturatedScrape|TestRoutingColdWarm|TestRoutingUnavailableOwner"
+                        "|TestGatewayFreshAttempts|TestGatewayHealth|TestRoutingBinaryStartup")
+            checks = [(label, ["go", "test", "-mod=readonly", "-json", "-p=1", "./cmd/gateway",
+                               "-count=1", "-timeout=120s", *flags])
+                      for label, flags in (("timing", ["-run", timing]),
+                                           ("stateful", ["-run", stateful, "-skip", timing]))]
+            if full:
+                checks = [("vet", ["go", "vet", "-mod=readonly", "./..."]),
+                          ("full-suite", ["go", "test", "-mod=readonly", "-race", "-p=1", "-json",
+                                          "./...", "-count=1", "-timeout=120s"])]
+        elif full:
             checks += [("full-suite", ["go", "test", "-mod=readonly", "-race", "-p=1", "-json", "./...", "-count=1", "-timeout=90s"])]
         for label, args in checks:
-            if routing and not lifecycle and label == "vet":
+            if routing and not lifecycle and label == "vet" and not acceptance:
                 docker("stop", "--time", "1", name + "-redis-b")
                 stopped = runner[:-1] + ["--env", "ARTIFACTRELAY_OWNER_STOPPED=1", GO_IMAGE]
                 log = docker(*stopped, "go", "test", "-mod=readonly", "-race", "-json", "./cmd/gateway", "-run",
@@ -80,7 +103,14 @@ def main(routing=False, full=True, overload=False, lifecycle=False):
             if routing and label != "vet":
                 args = ["sh", "-c", 'go build -mod=readonly -o /tmp/gateway ./cmd/gateway && exec "$@"', "checks", *args]
             log = docker(*runner, *args)
-            (output / (label + ".jsonl")).write_text(log)
+            if acceptance:
+                results = [json.loads(line) for line in log.splitlines() if line.startswith("{")]
+                skipped = [row["Test"] for row in results if row["Action"] == "skip"]
+                assert not skipped, skipped
+                if label != "vet":
+                    assert any(row["Action"] == "pass" and "Test" in row for row in results), label
+            else:
+                (output / (label + ".jsonl")).write_text(log)
             print("PASS: " + label, flush=True)
     finally:
         cleanup_errors = []

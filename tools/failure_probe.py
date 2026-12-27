@@ -5,7 +5,8 @@ import select
 import socket
 import sys
 
-from proxy_checks import assert_response, control, diagnostic_client, emit, faults, peers, request, wait_for
+from proxy_checks import (assert_response, control, diagnostic_client, emit, faults, native,
+                          peers, probe, recovery, request, wait_for)
 
 
 def ready(peers=False):
@@ -92,8 +93,21 @@ if __name__ == "__main__":
     elif mode == "aggregate":
         emit(aggregate(*args))
     elif mode == "faults":
-        faults(host_release=True)
+        faults()
     elif mode == "protocol":
         peers()
+    elif mode == "api":
+        probe()
+    elif mode == "native":
+        native()
+    elif mode == "recovery":
+        recovery(*args)
+    elif mode == "stress":
+        from stress_probe import stress
+        report = {}
+        try:
+            stress(report)
+        finally:
+            emit(report)
     else:
         raise SystemExit("unknown probe")

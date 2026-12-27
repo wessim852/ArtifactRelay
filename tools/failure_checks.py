@@ -168,12 +168,8 @@ class Campaign:
         return self.command("docker", *args)
 
     def storage(self, runs, built=False, monitoring=False):
-        images = set(self.docker("compose", "--profile", "checks", "config", "--images").split())
-        for name in ("grafana", "prometheus"):
-            file = ARTIFACTS / "day1" / f"{name}-pull-002.json"
-            if file.exists():
-                report = json.loads(file.read_text())
-                images.update(json.loads(report["identity"].rsplit(" ", 1)[0]))
+        images = set(self.docker("compose", "--profile", "checks", "--profile", "monitoring",
+                                 "config", "--images").split())
         image_bytes = sum(map(int, self.docker("image", "inspect", *sorted(images), "--format", "{{.Size}}").split()))
         docker_root = Path(self.docker("info", "--format", "{{.DockerRootDir}}").strip())
         free = {str(path): shutil.disk_usage(path).free for path in (ROOT, docker_root)}
@@ -195,6 +191,7 @@ class Campaign:
             "inventory": inventory, "images": sorted(images), "free_bytes": free, "categories_used_planned_limit_MiB": {
             key: [used / MIB, planned / MIB, limit] for key, (used, planned, limit) in usage.items()}}
         assert all(used + planned <= limit * MIB for used, planned, limit in usage.values()), usage
+        assert sum(used + planned for used, planned, _ in usage.values()) <= 10240 * MIB
         assert min(free.values()) >= 2048 * MIB + sum(planned for _, planned, _ in usage.values()), free
         self.docker_root = docker_root
         self.evidence_budget = 256 * MIB - evidence + size(ARTIFACTS / "ticket10")
@@ -225,18 +222,6 @@ class Campaign:
         client = self.inspect(name, "harness")
         self.record.setdefault("harnesses", []).append(client)
         try:
-            if mode == "faults":
-                try:
-                    self.release_overlap()
-                except Exception:
-                    state = json.loads(self.docker("inspect", "--format", "{{json .State}}", client))
-                    self.record["barrier_failure_state"] = state
-                    result = self.docker("logs", client)
-                    error = self.record["commands"][-1]["stderr"] or result
-                    if not state["Running"] and state["ExitCode"] and "AssertionError" in error:
-                        self.record["status"] = prior
-                        raise RuntimeError((mode, state["ExitCode"], error[-500:]))
-                    raise
             status = self.docker("wait", name).strip()
             result = self.docker("logs", name)
             if status != "0":
@@ -252,26 +237,6 @@ class Campaign:
         finally:
             self.docker("rm", "-f", client)
 
-    def release_overlap(self):
-        # Only the host can read gateway tmpfs. Exclude earlier requests for the same digest.
-        key = self.record["sample"]["sha256"]
-        deadline = time.monotonic() + 15
-        for host in GATEWAYS:
-            while time.monotonic() < deadline:
-                data = self.compose("exec", "-T", host, "sh", "-c",
-                                    'if test -f /events/trace; then awk -v key="$1" \'$4==key {if ($3=="shared+") n=0; if ($3=="request+") n++; if ($3=="shared-") n=0} END {print n+0}\' /events/trace; fi',
-                                    "admissions", key)
-                if data.strip() == "16":
-                    break
-                time.sleep(.05)
-            else:
-                raise TimeoutError(f"admission barrier: {host}")
-        self.compose("exec", "-T", "-w", "/tools", "origin", "python", "-c",
-                     'from proxy_checks import control, wait_for; '
-                     'wait_for(lambda: control("localhost")["observed"], .5); '
-                     'control("localhost", {"hold": False})')
-        self.record["admission_barrier"] = {"callers_per_gateway": 16, "digest": key, "acknowledged": True}
-
     def container(self, name, service, memory, cpu):
         fmt = "{{json .HostConfig}}\n{{json .Config.Labels}}\n{{json .Mounts}}\n{{json .State}}\n{{.Id}}"
         config, labels, mounts, state, cid = self.docker("inspect", "--format", fmt, name).splitlines()
@@ -284,6 +249,9 @@ class Campaign:
         assert config["LogConfig"] == {"Type": "json-file", "Config": {
             "max-size": "5m", "max-file": "2", "mode": "non-blocking", "max-buffer-size": "1m"}}
         assert not state["OOMKilled"]
+        user = self.docker("inspect", "--format", "{{.Config.User}}", name).strip()
+        assert user.split(":")[0] not in ("", "0", "root"), (service, user)
+        assert not any(m["Destination"] == "/var/run/docker.sock" for m in mounts)
         assert config["Memory"] == config["MemorySwap"] == memory * MIB and config["NanoCpus"] == cpu * 1e9
         return cid, config, mounts
 
@@ -459,6 +427,10 @@ class Campaign:
             self.verify_membership(phase)
 
     def scenario(self, scenario, sample, node):
+        if scenario == "api":
+            self.record["api"] = self.probe("api")
+            self.record["native"] = self.probe("native")
+            return
         if scenario == "maintenance":
             self.maintenance()
             return
@@ -467,6 +439,8 @@ class Campaign:
             return
         if scenario == "protocol":
             self.record["protocol"] = self.probe("protocol")
+            limits = self.compose("logs", "--no-color", "--tail", "500", "proxy")
+            assert '"limit":"REJECTED"' in limits, "proxy request gate masked by upstream sockets"
             return
         if scenario == "gateway-loss":
             self.retrieve(sample, 200, None, 1)
@@ -512,7 +486,8 @@ class Campaign:
         gateway = {"tmpfs": ["/events:rw,noexec,nosuid,nodev,size=1m,mode=1777"]}
         if scenario == "protocol":
             gateway = {**fixture, "command": ["peer"]}
-        self.override.write_text(json.dumps({"services": {"origin": fixture, **dict.fromkeys(GATEWAYS, gateway)}}))
+        services_override = {} if scenario == "api" else {"origin": fixture, **dict.fromkeys(GATEWAYS, gateway)}
+        self.override.write_text(json.dumps({"services": services_override}))
         owned = False
         try:
             self.reserve()
@@ -528,11 +503,15 @@ class Campaign:
             for service in services:
                 self.inspect(self.name + "-" + service + "-1", service)
             self.compose("start")
-            self.probe("ready-peers" if scenario == "protocol" else "ready")
+            if scenario != "api":
+                self.probe("ready-peers" if scenario == "protocol" else "ready")
             self.record["status"] = "product-failed"
             self.scenario(scenario, sample, node)
-            if scenario not in ("protocol", "maintenance"):
+            if scenario not in ("api", "protocol", "maintenance"):
                 self.verify(scenario)
+            if scenario == "faults":
+                from proxy_checks import replace_gateway
+                self.record["dns"] = replace_gateway(self.name, self.docker, self.compose, self.probe)
             self.record["status"] = "incomplete"
             for service in services:
                 self.inspect(self.name + "-" + service + "-1", service)
@@ -540,7 +519,8 @@ class Campaign:
                 limit = int(self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/memory.max"))
                 assert peak < limit
                 self.record.setdefault("memory_peaks", {})[service] = peak
-            self.record["log_payload_bytes"] = len(self.compose("logs", "--no-color", "--no-log-prefix").encode())
+            logs = self.compose("logs", "--no-color", "--no-log-prefix", "--tail", "50")
+            self.record["log_tail_bytes"] = len(logs.encode())
             self.reserve()
             self.record["status"] = "passed"
         except Exception as error:

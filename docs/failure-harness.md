@@ -49,8 +49,9 @@ pairs, time budgets and transient peaks. Redis command counts and the fixture's
 independent observations cross-check work that reached each dependency. A
 stopped dependency can receive zero requests even when the gateway tried once.
 The two gateways can each start one shared retrieval for the same artifact.
-The host releases the held origin only after both traces show 16 admitted
-callers inside the current shared retrieval.
+The private client releases the held origin only after both gateways report
+16 admitted callers, 15 new joins and one shared retrieval. The host checks
+the independent traces after the probe finishes.
 
 The printed directory under `artifacts/ticket10/` contains the run plan, input
 and binary hashes, storage checks and per-scenario evidence. Each case records

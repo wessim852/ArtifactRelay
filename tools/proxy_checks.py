@@ -172,7 +172,6 @@ def probe():
         cases = [
             ("GET", "/artifacts/" + "0" * 64, {}, 404, "artifact_not_found"),
             ("GET", "/artifacts", {}, 404, "route_not_found"),
-            ("GET", "/metrics", {}, 404, "route_not_found"),
             ("GET", "/__control", {}, 404, "route_not_found"),
             ("GET", "/artifacts/", {}, 400, "invalid_digest"),
             ("GET", "/artifacts/bad", {}, 400, "invalid_digest"),
@@ -189,7 +188,12 @@ def probe():
             cases.append(("GET", target, {}, 400, "invalid_request_target"))
         for header in ["Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"]:
             cases.append(("GET", path, {header: "bytes=0-0"}, 400, "unsupported_request_feature"))
-        results = []
+        metrics = request(host, "/metrics")
+        if host == "proxy":
+            assert_response(metrics, 404, "route_not_found")
+        else:
+            assert metrics["status"] == 200 and "artifactrelay_active" in metrics["prefix"]
+        results = [{"method": "GET", "target": "/metrics", **metrics}]
         for target in ["/livez", "/readyz"]:
             result = request(host, target)
             if host == "proxy":
@@ -256,7 +260,23 @@ def wait_for(predicate, timeout=3):
         time.sleep(.01)
 
 
-def faults(host_release=False):
+@diagnostic_client.reserve()
+def overlap_metrics(host):
+    connection = http.client.HTTPConnection(host, 8080, timeout=2)
+    try:
+        connection.request("GET", "/metrics")
+        response = connection.getresponse()
+        data = response.read(512 * 1024)
+        assert response.status == 200 and len(data) < 512 * 1024
+        values = dict(line.rsplit(" ", 1) for line in data.decode().splitlines() if not line.startswith("#"))
+        return {"admitted": int(values['artifactrelay_active{work="request"}']),
+                "shared": int(values['artifactrelay_active{work="shared"}']),
+                "joins": int(values["artifactrelay_coalesced_total"])}
+    finally:
+        connection.close()
+
+
+def faults():
     artifacts = json.loads(Path("/corpus/manifest.json").read_text())["artifacts"]
     sample = next(item for item in artifacts if item["size"] == 1024)
     path = "/artifacts/" + sample["sha256"]
@@ -291,6 +311,15 @@ def faults(host_release=False):
     observations["gateway_503_preserved"] = result
     control("origin", {"reset": True, "mode": "normal", "hold": True})
     started = threading.Barrier(33)
+    hosts = ("gateway-a", "gateway-b")
+    baseline = {host: overlap_metrics(host) for host in hosts}
+    assert all(v["admitted"] == v["shared"] == 0 for v in baseline.values()), baseline
+
+    def joined():
+        current = {host: overlap_metrics(host) for host in hosts}
+        if all(v["admitted"] == 16 and v["shared"] == 1 and
+               v["joins"] == baseline[host]["joins"] + 15 for host, v in current.items()):
+            return current
 
     def cold(host):
         started.wait(timeout=5)
@@ -301,10 +330,8 @@ def faults(host_release=False):
         started.wait(timeout=5)
         before = wait_for(lambda: (stats if len((stats := control("origin"))["attempts"]) == 2 else None), 1.5)
         assert before["active"] == 2 and len({a["peer"] for a in before["attempts"]}) == 2, before
-        if host_release:
-            control("origin", {"observed": True})
-        else:
-            control("origin", {"hold": False})
+        overlap = wait_for(joined, 1)
+        control("origin", {"hold": False})
         responses = [future.result(timeout=5) for future in pending]
         for response in responses:
             assert_response(response, 200, artifact=sample)
@@ -314,6 +341,7 @@ def faults(host_release=False):
     assert_response(warm, 200, artifact=sample)
     assert len(control("origin")["attempts"]) == 2
     observations["cross_gateway_cold_misses"] = {"callers_per_gateway": 16, "before_publication": before,
+                                                "baseline": baseline, "overlap": overlap,
                                                 "after_completion": after, "responses": responses, "warm": warm}
     emit(observations)
 
@@ -547,6 +575,31 @@ def build(root, output, run, *flags):
         "go", "build", "-mod=readonly", *flags, "-o", "/out/", "./cmd/fixtures", "./cmd/gateway")
 
 
+def replace_gateway(name, docker, compose, check):
+    old = json.loads(docker("inspect", compose("ps", "-q", "gateway-a").strip()))[0]
+    old_ip = old["NetworkSettings"]["Networks"][name + "_private"]["IPAddress"]
+    unchanged = {service: json.loads(docker("inspect", compose("ps", "-q", service).strip()))[0]
+                 for service in ["proxy", "gateway-b"]}
+    compose("stop", "--timeout", "1", "gateway-a")
+    compose("rm", "-f", "gateway-a")
+    holder = name + "-address-holder"
+    try:
+        compose("run", "-d", "--no-deps", "--name", holder, "--entrypoint", "sleep", "harness", "60")
+        held = json.loads(docker("inspect", holder))[0]
+        assert held["NetworkSettings"]["Networks"][name + "_private"]["IPAddress"] == old_ip
+        compose("up", "-d", "--no-deps", "--pull", "never", "gateway-a")
+    finally:
+        docker("rm", "-f", holder)
+    new = json.loads(docker("inspect", compose("ps", "-q", "gateway-a").strip()))[0]
+    new_ip = new["NetworkSettings"]["Networks"][name + "_private"]["IPAddress"]
+    assert new_ip != old_ip, (old_ip, new_ip)
+    result = check("recovery", new_ip)
+    for service, before in unchanged.items():
+        after = json.loads(docker("inspect", compose("ps", "-q", service).strip()))[0]
+        assert (before["Id"], before["State"]["StartedAt"]) == (after["Id"], after["State"]["StartedAt"]), service
+    return {"old_ip": old_ip, "new_ip": new_ip, "probe": result}
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     name = "artifactrelay-ticket08-" + uuid.uuid4().hex[:12]
@@ -661,27 +714,7 @@ def main():
         for service in ["redis-a", "redis-b", "redis-c"]:
             compose("exec", "-T", service, "redis-cli", "FLUSHDB")
         evidence["faults"] = check("faults")
-        old = json.loads(docker("inspect", compose("ps", "-q", "gateway-a").strip()))[0]
-        old_ip = old["NetworkSettings"]["Networks"][name + "_private"]["IPAddress"]
-        unchanged = {service: json.loads(docker("inspect", compose("ps", "-q", service).strip()))[0]
-                     for service in ["proxy", "gateway-b"]}
-        compose("stop", "--timeout", "1", "gateway-a")
-        compose("rm", "-f", "gateway-a")
-        holder = name + "-address-holder"
-        try:
-            compose("run", "-d", "--no-deps", "--name", holder, "--entrypoint", "sleep", "harness", "60")
-            held = json.loads(docker("inspect", holder))[0]
-            assert held["NetworkSettings"]["Networks"][name + "_private"]["IPAddress"] == old_ip
-            compose("up", "-d", "--no-deps", "--pull", "never", "gateway-a")
-        finally:
-            docker("rm", "-f", holder)
-        new = json.loads(docker("inspect", compose("ps", "-q", "gateway-a").strip()))[0]
-        new_ip = new["NetworkSettings"]["Networks"][name + "_private"]["IPAddress"]
-        assert new_ip != old_ip, (old_ip, new_ip)
-        evidence["dns"] = {"old_ip": old_ip, "new_ip": new_ip, "probe": check("recovery", new_ip)}
-        for service, before in unchanged.items():
-            after = json.loads(docker("inspect", compose("ps", "-q", service).strip()))[0]
-            assert (before["Id"], before["State"]["StartedAt"]) == (after["Id"], after["State"]["StartedAt"]), service
+        evidence["dns"] = replace_gateway(name, docker, compose, check)
         evidence["real_gateway_resources"] = resources()
         peer = {**fixture, "command": ["peer"]}
         override.write_text(json.dumps({"services": {"origin": fixture, "gateway-a": peer, "gateway-b": peer}}))

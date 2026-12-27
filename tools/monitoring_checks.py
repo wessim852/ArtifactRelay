@@ -1,10 +1,12 @@
 """Ticket 11. Run from the repo root with python3 tools/monitoring_checks.py."""
 import http.client
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 import uuid
 from urllib.parse import urlencode
@@ -34,8 +36,10 @@ class Monitoring(Campaign):
         assert len(self.record["owned"]["volume"]) == 2
         assert len(self.record["owned"]["network"]) == 2
         assert self.docker("network", "inspect", self.name + "_private", "--format", "{{.Internal}}").strip() == "true"
+        self.containers = {}
         for service, (memory, cpu) in PROFILES.items():
-            _, config, mounts = self.container(self.name + "-" + service + "-1", service, memory, cpu)
+            cid, config, mounts = self.container(self.name + "-" + service + "-1", service, memory, cpu)
+            self.containers[service] = cid
             port = {"proxy": "8080/tcp", "grafana": "3000/tcp"}.get(service)
             if port:
                 assert list(config["PortBindings"]) == [port]
@@ -46,6 +50,55 @@ class Monitoring(Campaign):
             assert [m["Destination"] for m in mounts if m["RW"]] == ([writable] if writable else [])
             assert all(m["Type"] == "volume" and m["Name"].startswith(self.name + "_") if m["RW"]
                        else m["Type"] == "bind" and Path(m["Source"]).is_relative_to(ROOT) for m in mounts)
+
+    def descriptors(self):
+        for service in PROFILES:
+            limits = self.compose("exec", "-T", service, "cat", "/proc/1/limits")
+            files = next(line.split()[3:5] for line in limits.splitlines() if line.startswith("Max open files"))
+            if service == "proxy":
+                assert files == ["1024", "1024"], files
+            else:
+                assert files[0] == "unlimited" or int(files[0]) >= 64, (service, files)
+        for node in NODES:
+            settings = self.redis(node, "CONFIG", "GET", "maxclients", "maxmemory", "maxmemory-policy",
+                                  "maxmemory-clients", "client-query-buffer-limit", "proto-max-bulk-len",
+                                  "client-output-buffer-limit", "appendonly", "save").splitlines()
+            values = dict(zip(settings[::2], settings[1::2]))
+            assert values["maxclients"] == "64" and values["maxmemory"] == str(64 * MIB)
+            assert values["maxmemory-policy"] == "allkeys-lru" and values["appendonly"] == "no"
+            assert values["maxmemory-clients"] == str(32 * MIB)
+            assert values["client-query-buffer-limit"] == str(4 * MIB)
+            assert values["proto-max-bulk-len"] == str(MIB)
+            assert "normal 4194304 0 0" in values["client-output-buffer-limit"]
+
+    @contextmanager
+    def timeline(self):
+        # Sample only the cgroups of the inspected project, without starting
+        # additional processes inside the measured containers.
+        paths = {service: Path("/sys/fs/cgroup/system.slice") / ("docker-" + cid + ".scope")
+                 for service, cid in self.containers.items()}
+        stop = threading.Event()
+        start = time.monotonic()
+        rows = self.record["timeline"] = []
+
+        def capture():
+            while not stop.is_set():
+                current = {}
+                for name, path in paths.items():
+                    cpu = dict(line.split() for line in (path / "cpu.stat").read_text().splitlines())
+                    current[name] = [int((path / "memory.current").read_text()),
+                                     int(cpu["usage_usec"]), int(cpu["nr_throttled"])]
+                rows.append([time.monotonic() - start, current])
+                stop.wait(1)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(capture)
+            try:
+                yield
+            finally:
+                stop.set()
+                future.result()
+        assert len(rows) >= 2
 
     def resources(self):
         for service, (memory, cpu) in PROFILES.items():
@@ -143,15 +196,29 @@ class Monitoring(Campaign):
         build(ROOT, Path(self.env["ARTIFACTRELAY_BIN_DIR"]), self.docker, "-tags=campaign")
         self.storage(1, built=True, monitoring=True)
         self.record["binaries"] = {p.name: digest(p) for p in Path(self.env["ARTIFACTRELAY_BIN_DIR"]).iterdir()}
+        self.run_stack()
+
+    def run_stack(self, stress=False):
         self.reserve()
         assert not any(self.inventory().values())
         try:
             self.compose("create", "--pull", "never")
             self.inspect_stack()
-            self.seed_retention()
+            if not stress:
+                self.seed_retention()
             self.compose("start")
             self.port = int(self.compose("port", "grafana", "3000").split(":")[1])
-            with ThreadPoolExecutor(max_workers=1) as pool:
+            self.record["status"] = "product-failed"
+            self.descriptors()
+            if stress:
+                with self.timeline():
+                    self.record["stress"] = self.probe("stress")
+                self.resources()
+                self.record["redis_clients"] = {n: int(self.counters(n)["connected_clients"]) - 1 for n in NODES}
+                assert all(0 <= count <= 16 for count in self.record["redis_clients"].values())
+                self.record["status"] = "passed"
+                return
+            with self.timeline(), ThreadPoolExecutor(max_workers=1) as pool:
                 workload = pool.submit(self.probe_metrics, "workload")
                 time.sleep(40)
                 self.resources()
@@ -180,7 +247,7 @@ class Monitoring(Campaign):
             try:
                 try:
                     self.compose("ps", "-a")
-                    self.compose("logs", "--no-color", "--tail", "20", "grafana", "prometheus")
+                    self.compose("logs", "--no-color", "--tail", "20", "grafana", "prometheus", *GATEWAYS, "proxy")
                 finally:
                     self.compose("down", "--volumes", "--remove-orphans")
                 self.record["remaining"] = self.inventory()

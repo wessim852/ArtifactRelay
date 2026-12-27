@@ -8,13 +8,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestGatewaySharedOverlapAndCancellation(t *testing.T) {
-	for _, scenario := range []string{"initiator", "waiter", "all", "panic"} {
+	for _, scenario := range []string{"all-complete", "initiator", "waiter", "all", "panic"} {
 		t.Run(scenario, func(t *testing.T) {
 			started := make(chan struct{}, 64)
 			aborted := make(chan struct{}, 64)
@@ -67,6 +68,21 @@ func TestGatewaySharedOverlapAndCancellation(t *testing.T) {
 				}
 			}
 			waitForRequests(t, g, 32)
+			// A reserved request slot can precede the join. Hold publication until
+			// the gateway reports all 31 joins, independently of the origin count.
+			deadline := time.Now().Add(time.Second)
+			for {
+				w := httptest.NewRecorder()
+				g.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+				if strings.Contains(w.Body.String(), "artifactrelay_coalesced_total 31\n") {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("missing joins before origin release")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Log("32 admitted, 31 joins before publication")
 			checkHealth(t, server.Listener.Addr().String())
 			start := time.Now()
 			response, body := rawRequest(t, server.Listener.Addr().String(), request, "GET")

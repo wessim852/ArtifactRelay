@@ -13,7 +13,6 @@ class State:
         self.condition = threading.Condition()
         self.mode = "normal"
         self.hold = False
-        self.observed = False
         self.attempts = []
         self.active = 0
 
@@ -27,7 +26,7 @@ class Control(BaseHTTPRequestHandler):
             established = sum(line.split()[1].endswith(":1F90") and line.split()[3] == "01"
                               for line in Path("/proc/net/tcp").read_text().splitlines()[1:])
             body = json.dumps({"attempts": state.attempts, "active": state.active,
-                               "established": established, "observed": state.observed}).encode()
+                               "established": established}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -41,10 +40,6 @@ class Control(BaseHTTPRequestHandler):
             if config.get("reset"):
                 assert state.active == 0, "cannot reset an active scenario"
                 state.attempts.clear()
-                state.observed = False
-            if config.get("observed"):
-                assert state.hold and state.active == 2
-                state.observed = True
             state.mode = config.get("mode", state.mode)
             state.hold = config.get("hold", state.hold)
             state.condition.notify_all()
