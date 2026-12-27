@@ -130,17 +130,20 @@ class Monitoring(Campaign):
             assert used <= budget * 1024
         self.reserve()
 
-    def verify_cleanup(self):
-        report = self.record["stress"]
+    def verify_cleanup(self, stop):
         state = self.record["cleanup_state"] = {}
         for host in GATEWAYS:
+            if host not in self.profiles:
+                continue
             snapshot = json.loads(self.compose("exec", "-T", host, "cat", "/events/state"))
-            elapsed = time.monotonic() - report["stop"]
+            elapsed = time.monotonic() - stop
             state[host] = {"elapsed": elapsed, **snapshot}
             assert 0 <= elapsed <= 6, (host, elapsed)
             assert snapshot["registry"] == snapshot["requests"] == snapshot["origin"] == 0, state
             assert set(snapshot["pools"]) == {"cache-a", "cache-b", "cache-c"}
             assert all(0 <= active == idle <= 8 for active, idle in snapshot["pools"].values()), state
+        self.record["redis_clients"] = {n: int(self.counters(n)["connected_clients"]) - 1 for n in NODES}
+        assert all(0 <= count <= 16 for count in self.record["redis_clients"].values())
 
     def prom(self, path):
         data = self.compose("exec", "-T", "prometheus", "wget", "-qO-", "http://127.0.0.1:9090/api/v1/" + path)
@@ -243,20 +246,26 @@ class Monitoring(Campaign):
                 try:
                     with self.timeline(host_load=True):
                         if throughput:
-                            self.probe("throughput", *throughput)
+                            probe = self.probe("throughput", *throughput)
+                            self.verify_cleanup(probe["phases"]["measured"]["stop"])
                         else:
                             self.probe("latency")
                 finally:
+                    if throughput:
+                        states = self.record["service_states"] = {
+                            name: json.loads(self.docker("inspect", "--format", "{{json .State}}", cid))
+                            for name, cid in self.containers.items()}
+                        failed = {name: state for name, state in states.items()
+                                  if not state["Running"] or state["OOMKilled"]}
+                        assert not failed, failed
                     self.resources()
                 self.record["status"] = "passed"
                 return
             if stress:
                 with self.timeline():
                     self.record["stress"] = self.probe("stress")
-                self.verify_cleanup()
+                self.verify_cleanup(self.record["stress"]["stop"])
                 self.resources()
-                self.record["redis_clients"] = {n: int(self.counters(n)["connected_clients"]) - 1 for n in NODES}
-                assert all(0 <= count <= 16 for count in self.record["redis_clients"].values())
                 stress_report = self.record["stress"]
                 final = stress_report["cleanup"][-1]["services"]
                 for host in final:

@@ -14,7 +14,19 @@ from proxy_checks import assert_response, emit, request, scrape, wait_for
 
 
 def check_phase(phase, delta):
-    expected = {"hit": phase["successes"], "overloaded": phase["rejections"].get("overloaded", 0)}
+    joins = delta.get("joins", 0)
+    fallback = delta.get("attempts", 0)
+    exhausted = delta.get("pool_exhausted", 0)
+    skipped = delta.get("write_pool_exhausted", 0)
+    expected = {"hit": phase["successes"] - joins - fallback, "joins": joins,
+                "attempts": fallback, "origin": fallback, "stored": fallback - skipped,
+                "write_pool_exhausted": skipped,
+                "pool_exhausted": exhausted,
+                "overloaded": phase["rejections"].get("overloaded", 0)}
+    assert 0 <= joins < phase["successes"]
+    assert fallback <= exhausted <= fallback + expected["overloaded"]
+    assert 0 <= skipped <= fallback
+    assert expected["hit"] >= 0
     assert delta == {key: value for key, value in expected.items() if value}, (delta, expected)
 
 
@@ -27,6 +39,7 @@ def summarize(seconds, rejections, elapsed):
               "bytes_per_second": size / elapsed, "elapsed_seconds": elapsed}
     if successes:
         ordered = sorted(seconds)
+        result["latency_ms_counts"] = dict(Counter(int(s * 1000) for s in ordered))
         for p in (50, 95, 99):
             result[f"p{p}_ms"] = ordered[math.ceil(p * successes / 100) - 1] * 1000
     return result
@@ -38,13 +51,19 @@ def snapshot(gateways, detail=None):
                              if key.startswith(("artifactrelay_cache_total", "artifactrelay_origin_attempts_total",
                                                 "artifactrelay_coalesced_total"))}
                        for host, lines in metrics.items()})
+    totals["write_pool_exhausted"] = sum(int(value) for lines in metrics.values() for key, value in lines.items()
+                                         if key.startswith("artifactrelay_cache_total")
+                                         and 'operation="write"' in key and 'result="pool_exhausted"' in key)
+    totals["pool_exhausted"] -= totals["write_pool_exhausted"]
     if detail is not None:
         for host, lines in metrics.items():
             counts = {status: int(lines[f'artifactrelay_requests_total{{route="artifact",status="{status}"}}'])
                       for status in ("200", "503")}
             detail[host] = counts
             totals["overloaded"] += counts["503"]
-        assert sum(row["200"] for row in detail.values()) == totals["hit"] + totals["miss"]
+            for stage in ("request", "shared", "origin"):
+                assert int(lines[f'artifactrelay_active{{work="{stage}"}}']) == 0, (host, stage)
+        assert sum(row["200"] for row in detail.values()) == totals["hit"] + totals["origin"] + totals["joins"]
     return totals
 
 
@@ -74,6 +93,8 @@ def load(items, clients, duration, phase):
             cursor += 1
             try:
                 result = request("proxy", "/artifacts/" + item["sha256"])
+                if result["status"] == 200:
+                    result.pop("prefix")
                 if result["status"] == 503:
                     code = json.loads(result["prefix"])["error"]
                     assert code in ("overloaded", "proxy_unavailable"), result
@@ -90,7 +111,8 @@ def load(items, clients, duration, phase):
     before = cpu()
     with ThreadPoolExecutor(max_workers=clients) as pool:
         list(pool.map(client, range(clients)))
-    elapsed = time.monotonic() - start
+    phase["stop"] = time.monotonic()
+    elapsed = phase["stop"] - start
     after = cpu()
     phase["cpu"] = {key: after[key] - before[key] for key in after}
     phase["started"] = start
@@ -98,7 +120,8 @@ def load(items, clients, duration, phase):
     phase.update(summarize([s for samples in seconds for s in samples], phase["rejections"], elapsed))
     phase["total"] += len(failures)
     phase["failed"] += len(failures)
-    assert not failures and phase["successes"] and duration <= elapsed <= duration + 10, phase
+    assert not failures and phase["successes"] and duration <= elapsed <= duration + 10, (
+        len(failures), phase["successes"], elapsed)
 
 
 def run(count, clients):
@@ -119,9 +142,12 @@ def run(count, clients):
             current = snapshot(gateways, phase.setdefault("gateways", {}))
             phase["counters"] = current
             delta = phase["delta"] = {key: value - previous[key] for key, value in current.items()
-                                      if value != previous[key]}
+                                      if key != "peak" and value != previous[key]}
             check_phase(phase, delta)
             previous = current
+        origin = dict(line.rsplit(" ", 1) for line in scrape("origin"))
+        report["origin_active"] = int(origin['artifactrelay_active{work="request"}'])
+        assert report["origin_active"] == 0
     finally:
         report["peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         emit(report)

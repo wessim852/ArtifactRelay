@@ -79,13 +79,22 @@ def run_case(parent, binaries, count, clients, repeat):
         assert len(probe["prewarm"]) == 64 and probe["socket_peaks"]["load"] == clients
         metrics = {key: value for key, value in phase.items() if key != "started" and isinstance(value, (int, float))}
         metrics.update({key: phase["rejections"].get(key, 0) for key in ("overloaded", "proxy_unavailable")})
-        metrics.update({key: phase["delta"].get(key, 0) for key in ("hit", "miss", "stored", "attempts", "origin", "joins")})
+        for key in ("hit", "miss", "stored", "attempts", "origin", "joins", "pool_exhausted", "write_pool_exhausted"):
+            metrics[key] = phase["delta"].get(key, 0)
         metrics["origin peak"] = phase["counters"]["peak"]
+        metrics["cleanup seconds"] = max(s["elapsed"] for s in case.record["cleanup_state"].values())
+        metrics["harness RSS KiB"] = probe["peak_rss_kib"]
+        metrics["load sockets"] = probe["socket_peaks"]["load"]
+        metrics["diagnostic sockets"] = probe["socket_peaks"]["diagnostic"]
         metrics.update(resources(case.record, phase))
         result.update(metrics=metrics, status="passed")
     except Exception as error:
         status = "incomplete" if case.record["status"] == "incomplete" else "failed"
         result.update(status=status, error=repr(error)[:1024])
+        if "throughput" in case.record:
+            phase = case.record["throughput"]["phases"].get("measured", {})
+            result["partial"] = {k: phase[k] for k in ("total", "failed", "successes", "rejections",
+                                                       "elapsed_seconds") if k in phase}
         case.record.update(result)
         raise
     finally:
@@ -109,18 +118,55 @@ def aggregate(runs):
     return summary
 
 
+def interpretation(summary):
+    lines = ["", "## Observed scaling", ""]
+    for clients in LEVELS:
+        one, two = (summary[f"{n}gw-{clients}clients"] for n in (1, 2))
+        a, b = (row["requests_per_second"][0] for row in (one, two))
+        lines.append(f"- {clients} clients · median verified requests/s {a:.1f} → {b:.1f} "
+                     f"({b / a:.2f}×). Median p99 {one['p99_ms'][0]:.1f} → {two['p99_ms'][0]:.1f} ms. "
+                     f"Median rejections {one['failed'][0]} → {two['failed'][0]}.")
+        for count, row in enumerate((one, two), 1):
+            _, low, high = row["requests_per_second"]
+            proxy = row["proxy cores"][0] / .25
+            harness = row["harness cores"][0] / 2
+            lines.append(f"  {count} gateway(s) · rates ranged from {low:.1f} to {high:.1f}/s. "
+                         f"NGINX used {proxy:.0%} of quota with {row['proxy throttled'][0]} throttled periods. "
+                         f"The harness used {harness:.0%} with {row['harness throttled'][0]} throttled periods.")
+            if proxy >= .9 and row["proxy throttled"][0]:
+                lines.append("  The shared proxy spent most of its CPU budget and was throttled. "
+                             "This can limit delivery and increase waiting time as clients compete for it.")
+            if harness >= .9 or row["harness throttled"][0]:
+                lines.append("  Generator CPU pressure can limit the offered load.")
+            if row["proxy_unavailable"][0]:
+                lines.append("  Fast proxy rejections let clients start another request sooner. "
+                             "Only successful deliveries contribute to the reported rate.")
+    lines.extend(["", "The ranges describe three repetitions. CPU and throttling indicate pressure, "
+                  "but cannot isolate the cause of every latency spike. A busy generator thread can "
+                  "limit throughput even without quota throttling."])
+    return lines
+
+
 def report(record):
     lines = ["# Gateway scaling", "", f"**{record['status'].upper()}** · {record['run']}", "",
              "One to two gateways doubles CPU (1 to 2 cores), admission (32 to 64) and origin slots (4 to 8).",
              "NGINX shares 0.25 cores across the deployment. Three Redis nodes and monitoring stay enabled.",
+             "Each GET uses a fresh HTTP/1.1 connection without retries. Clients wait for each response.",
+             "Each run starts with empty caches, verifies 32 cold/warm pairs, then warms up for 5 s and measures for 30 s.",
              "Rates use verified deliveries over elapsed wall time including drain. Latency covers successful requests.",
-             "Origin peak covers prewarming and load. Attempts and cache outcomes cover measured load only.", "",
+             "Origin peak covers prewarming and load. Attempts and cache outcomes cover measured load only.",
+             "A warm read can fall back to the origin when a Redis pool is exhausted. "
+             "The harness checks deliveries against hits, joins and verified origin responses.", "",
              "## Runs", ""]
     for run in record["runs"]:
         name = run["name"]
         lines.append(f"- [{name}]({name}/evidence.json.gz) • {run['status']}")
         if "metrics" in run:
             lines.append("  " + " · ".join(f"{key} {value:.5g}" for key, value in run["metrics"].items()))
+        if "partial" in run:
+            lines.append("  " + str(run["partial"]))
+    if "aggregate" in record:
+        lines.extend(interpretation(record["aggregate"]))
     for name, metrics in record.get("aggregate", {}).items():
         lines.extend(["", f"## {name}", "", "| Metric | Median | Min | Max |", "| --- | ---: | ---: | ---: |"])
         for key, values in metrics.items():

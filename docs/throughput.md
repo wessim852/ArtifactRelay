@@ -27,11 +27,17 @@ of warm-up and 30 seconds of measured load. Each client cycles through the
 manifest from its own index, waiting for each response before opening a
 fresh connection. The ten-second guard applies to each request. No retry
 is made. Each phase drains outstanding requests before taking counters.
+Concurrent callers can join an in-flight cache read. Verified deliveries
+must equal hits plus joins plus successful origin fallbacks. A full Redis
+pool can trigger a fallback even with a warm cache. The harness requires
+matching origin attempts and responses. Each fallback must end in a store
+or a recorded write pool rejection. Unexpected misses fail the run.
 
 The rate denominator includes drain time. Only verified responses count
 toward requests and bytes per second. The p50, p95 and p99 use nearest
 rank over successful request durations including connection setup and
-body verification. A fast 503 can increase the total request count by
+body verification. The archive retains counts per whole millisecond
+alongside the unrounded percentile calculations. A fast 503 can increase the total request count by
 freeing a client sooner. The report separates gateway overload from proxy
 unavailability. An unexpected response, digest mismatch, unexplained
 cache or origin activity, resource violation or incomplete run blocks
@@ -50,7 +56,9 @@ The controller samples service cgroups about once per second. Reported
 service CPU and throttling use the first and last samples inside measured
 load. The harness reads its own counters around the phase. Controller CPU
 covers the Python process. Memory peaks cover each container lifetime.
-Origin peak includes prewarming. The separate stress evidence comes from
+Origin peak includes prewarming. Each run checks that gateway work,
+registries and Redis pools settle within six seconds of the final delivery.
+The separate stress evidence comes from
 the accepted 128-client runs in ticket 13.
 
 `report.md` links to each compressed case record. The campaign record
