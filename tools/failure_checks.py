@@ -100,7 +100,7 @@ def snapshot():
     return files
 
 
-def execute(command, env, budget):
+def execute(command, env, budget, guard=None):
     """Bound both pipes and the wall time, even for a broken probe."""
     output = [bytearray(), bytearray()]
     deadline = time.monotonic() + 120
@@ -113,7 +113,9 @@ def execute(command, env, budget):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError(command)
-                    for key, _ in streams.select(remaining):
+                    if guard:
+                        guard()
+                    for key, _ in streams.select(min(1, remaining) if guard else remaining):
                         chunk = os.read(key.fd, 16384)
                         if not chunk:
                             streams.unregister(key.fd)
@@ -146,7 +148,7 @@ class Campaign:
         target = self.output / "evidence.json"
         target.write_bytes(data)
 
-    def command(self, *args):
+    def command(self, *args, guard=None):
         command = ["rtk", "proxy", *map(str, args)]
         entry = {"argv": command, "started": time.monotonic()}
         self.record["commands"].append(entry)
@@ -155,7 +157,7 @@ class Campaign:
             if budget < 4096:
                 self.record["status"] = "incomplete"
                 raise RuntimeError("evidence budget exhausted")
-            code, out, err = execute(command, self.env, budget)
+            code, out, err = execute(command, self.env, budget, guard)
             entry.update(exit=code, stdout=out, stderr=err)
             self.remaining -= len(json.dumps(entry).encode()) + 64
             if code:
@@ -240,16 +242,17 @@ class Campaign:
         client = self.inspect(name, "harness")
         self.record.setdefault("harnesses", []).append(client)
         try:
-            status = self.docker("wait", name).strip()
+            status = self.command("docker", "wait", name, guard=self.reserve if mode == "latency" else None).strip()
             result = self.docker("logs", name)
-            if mode == "latency" and result:
-                self.record["latency"] = json.loads(result)
+            if status == "0" or (mode == "latency" and result):
+                report = json.loads(result)
+                if mode == "latency":
+                    self.record["latency"] = report
             if status != "0":
                 error = self.record["commands"][-1]["stderr"] or result
                 if "AssertionError" in error or "invalid harness resources" in error or "socket leak" in error:
                     self.record["status"] = prior
                 raise RuntimeError((mode, status, error[-500:]))
-            report = self.record["latency"] if mode == "latency" else json.loads(result)
             self.record.setdefault("resources", []).append({"mode": mode, "sockets": report["socket_peaks"],
                                                            "cgroup": report["harness_resources"]})
             self.record["status"] = prior

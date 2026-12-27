@@ -39,12 +39,16 @@ def run_series(parent, binaries, delay, repeat):
         peaks["harness"] = int(probe["harness_resources"]["memory.peak"])
         assert counts == {"miss": 256, "hit": 256, "stored": 256, "attempts": 256, "origin": 256}
         result.update(summary=probe["summary"], counts=dict(counts), origin_peak=probe["origin_peak"],
+                      harness_rss_kib=probe["peak_rss_kib"], harness_cpu_usec=int(probe["cpu_stat"]["usage_usec"]),
+                      harness_throttled=int(probe["cpu_stat"]["nr_throttled"]), sockets=probe["socket_peaks"],
+                      max_load_1m=max(row[0] for row in case.record["host_load"]),
                       peak_bytes=peaks, elapsed_seconds=probe["elapsed_seconds"], status="passed")
     except Exception as error:
         rows = case.record.get("latency", {}).get("observations", [])
-        result.update(status="failed", error=repr(error)[:1024], requests=len(rows),
+        status = "incomplete" if case.record["status"] == "incomplete" else "failed"
+        result.update(status=status, error=repr(error)[:1024], requests=len(rows),
                       failures=sum(row["status"] == "failed" for row in rows))
-        case.record.update(status="failed", error=result["error"])
+        case.record.update(status=status, error=result["error"])
         raise
     finally:
         case.save()
@@ -59,7 +63,9 @@ def aggregate(runs):
         assert len(group) == 3 and all(run["status"] == "passed" for run in group)
         metrics = []
         for run in group:
-            values = {key: run[key] for key in ("origin_peak", "elapsed_seconds")}
+            values = {key: run[key] for key in ("origin_peak", "elapsed_seconds", "harness_rss_kib",
+                                                "harness_cpu_usec", "harness_throttled", "max_load_1m")}
+            values.update({f"{key} sockets": n for key, n in run["sockets"].items()})
             values.update(run["counts"])
             values.update({f"{service} peak_bytes": peak for service, peak in run["peak_bytes"].items()})
             for phase, stats in run["summary"].items():
@@ -92,6 +98,9 @@ def report(record):
             lines.append(f"- {phase} · " + ", ".join(f"{key} {value:.3f}" for key, value in stats.items()))
         lines.append(f"- {run['counts']} · origin peak {run['origin_peak']} · elapsed {run['elapsed_seconds']:.3f} s")
         lines.append(f"- Peak bytes {run['peak_bytes']}")
+        lines.append(f"- Harness peak RSS {run['harness_rss_kib']} KiB, CPU {run['harness_cpu_usec']} µs, "
+                     f"throttled periods {run['harness_throttled']}, peak sockets {run['sockets']}")
+        lines.append(f"- Highest host one-minute load {run['max_load_1m']:.2f} on {record['cpu_count']} CPUs")
         lines.append("")
     for delay, metrics in record.get("aggregate", {}).items():
         lines.extend([f"## {delay} ms · three repetitions", "", "| Metric | Median | Min | Max |", "| --- | ---: | ---: | ---: |"])

@@ -41,7 +41,9 @@ class PairedRetrieval(unittest.TestCase):
 
     def test_repetitions_are_separate_by_delay(self):
         runs = [{"status": "passed", "delay_ms": delay, "summary": {"cold": {"p99_ms": delay + n}},
-                 "counts": {}, "peak_bytes": {}, "origin_peak": 1, "elapsed_seconds": 1}
+                 "counts": {}, "peak_bytes": {}, "origin_peak": 1, "elapsed_seconds": 1,
+                 "harness_rss_kib": 1, "harness_cpu_usec": 1, "harness_throttled": 0, "max_load_1m": 1,
+                 "sockets": {"load": 1, "diagnostic": 1}}
                 for delay in (0, 100) for n in (3, 1, 2)]
         result = aggregate(runs)
         self.assertEqual(result[0]["cold p99_ms"], [2, 1, 3])

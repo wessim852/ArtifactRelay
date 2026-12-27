@@ -3,6 +3,7 @@ from collections import Counter
 import json
 import math
 from pathlib import Path
+import resource
 import time
 
 from monitoring_probe import ready
@@ -39,10 +40,12 @@ def measure(items, rows):
             row.update(seconds=result["seconds"], bytes=result["size"], http=result["status"])
             assert_response(result, 200, artifact=item)
             # The origin can finish its accounting just after the last body byte.
-            current = counters()
-            if phase == "cold" and current["origin"] == previous.get("origin", 0):
-                current = wait_for(lambda: counters()["origin"] > previous.get("origin", 0))
-                current = counters()
+            def observed():
+                snapshot = counters()
+                if snapshot["origin"] >= previous.get("origin", 0) + (phase == "cold"):
+                    return snapshot
+
+            current = wait_for(observed)
             delta = {key: value - previous.get(key, 0) for key, value in current.items()
                      if key != "peak" and value != previous.get(key, 0)}
             row["delta"] = delta
@@ -75,6 +78,8 @@ def run():
         report["elapsed_seconds"] = time.monotonic() - start
         assert report["origin_peak"] == 1
     finally:
+        report["peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        report["cpu_stat"] = dict(line.split() for line in Path("/sys/fs/cgroup/cpu.stat").read_text().splitlines())
         report["failures"] = sum(row["status"] == "failed" for row in report["observations"])
         report["summary"] = {}
         for phase in ("cold", "warm"):

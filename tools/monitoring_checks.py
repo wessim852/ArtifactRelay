@@ -74,7 +74,7 @@ class Monitoring(Campaign):
             assert "normal 4194304 0 0" in values["client-output-buffer-limit"]
 
     @contextmanager
-    def timeline(self):
+    def timeline(self, host_load=False):
         # Sample only the cgroups of the inspected project, without starting
         # additional processes inside the measured containers.
         paths = {service: Path("/sys/fs/cgroup/system.slice") / ("docker-" + cid + ".scope")
@@ -91,6 +91,8 @@ class Monitoring(Campaign):
                     current[name] = [int((path / "memory.current").read_text()),
                                      int(cpu["usage_usec"]), int(cpu["nr_throttled"])]
                 rows.append([time.monotonic() - start, current])
+                if host_load:
+                    self.record.setdefault("host_load", []).append(os.getloadavg())
                 stop.wait(1)
 
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -233,7 +235,7 @@ class Monitoring(Campaign):
                 self.record["initial_keys"] = {node: int(self.redis(node, "DBSIZE")) for node in NODES}
                 assert not any(self.record["initial_keys"].values())
                 try:
-                    with self.timeline():
+                    with self.timeline(host_load=True):
                         self.probe("latency")
                 finally:
                     self.resources()
@@ -282,6 +284,8 @@ class Monitoring(Campaign):
                 try:
                     self.compose("ps", "-a")
                     self.compose("logs", "--no-color", "--tail", "20", "grafana", "prometheus", *GATEWAYS, "proxy")
+                    if latency:
+                        self.compose("logs", "--no-color", "--tail", "20", "origin", *NODES)
                 finally:
                     self.compose("down", "--volumes", "--remove-orphans")
                 self.record["remaining"] = self.inventory()
