@@ -96,8 +96,8 @@ func (g *gateway) retrieveArtifact(ctx context.Context, digest string, sharedID 
 	}
 	if cache != nil {
 		observe("read+", digest, owner)
-		body, result := cache.read(ctx, digest)
-		g.metrics.cacheResult(sharedID, owner, "read", result)
+		body, result, reason := cache.read(ctx, digest)
+		g.metrics.cacheResult(sharedID, owner, "read", result, reason)
 		observe("read-", digest, owner)
 		if result == "hit" {
 			observe("hit", digest, owner)
@@ -107,7 +107,7 @@ func (g *gateway) retrieveArtifact(ctx context.Context, digest string, sharedID 
 	body, failure := g.retrieveOrigin(ctx, digest, sharedID)
 	if failure == nil && cache != nil {
 		observe("write+", digest, owner)
-		g.metrics.cacheResult(sharedID, owner, "write", cache.write(ctx, digest, body))
+		g.metrics.cacheResult(sharedID, owner, "write", cache.write(ctx, digest, body), "")
 		observe("write-", digest, owner)
 	}
 	return body, failure

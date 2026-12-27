@@ -41,9 +41,11 @@ class Monitoring(Campaign):
         assert len(self.record["owned"]["network"]) == 2
         assert self.docker("network", "inspect", self.name + "_private", "--format", "{{.Internal}}").strip() == "true"
         self.containers = {}
+        self.cgroups = {}
         for service, (memory, cpu) in self.profiles.items():
             cid, config, mounts = self.container(self.name + "-" + service + "-1", service, memory, cpu)
             self.containers[service] = cid
+            self.cgroups[service] = Path("/sys/fs/cgroup/system.slice") / ("docker-" + cid + ".scope")
             port = {"proxy": "8080/tcp", "grafana": "3000/tcp"}.get(service)
             if port:
                 assert list(config["PortBindings"]) == [port]
@@ -80,8 +82,6 @@ class Monitoring(Campaign):
     def timeline(self, host_load=False):
         # Sample only the cgroups of the inspected project, without starting
         # additional processes inside the measured containers.
-        paths = {service: Path("/sys/fs/cgroup/system.slice") / ("docker-" + cid + ".scope")
-                 for service, cid in self.containers.items()}
         stop = threading.Event()
         start = time.monotonic()
         rows = self.record["timeline"] = []
@@ -89,7 +89,7 @@ class Monitoring(Campaign):
         def capture():
             while not stop.is_set():
                 current = {}
-                for name, path in paths.items():
+                for name, path in self.cgroups.items():
                     cpu = dict(line.split() for line in (path / "cpu.stat").read_text().splitlines())
                     current[name] = [int((path / "memory.current").read_text()),
                                      int(cpu["usage_usec"]), int(cpu["nr_throttled"])]
@@ -111,19 +111,19 @@ class Monitoring(Campaign):
     def resources(self):
         self.log_usage()
         for service, (memory, cpu) in self.profiles.items():
-            limit, peak, quota, *events = self.compose("exec", "-T", service, "cat",
-                "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.peak",
-                "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.events").splitlines()
-            cpu_used = self.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/cpu.stat")
-            assert int(cpu_used.splitlines()[0].split()[1]) > 0
-            assert int(limit) == memory * MIB and int(peak) <= int(limit) + os.sysconf("SC_PAGE_SIZE"), (
-                service, "memory.peak", int(peak), "memory.max", int(limit))
+            path = self.cgroups[service]
+            limit = int((path / "memory.max").read_text())
+            peak = int((path / "memory.peak").read_text())
+            quota = (path / "cpu.max").read_text().strip()
+            cpu_used = dict(line.split() for line in (path / "cpu.stat").read_text().splitlines())
+            counters = dict(line.split() for line in (path / "memory.events").read_text().splitlines())
+            self.record.setdefault("service_resources", {})[service] = {
+                "peak_bytes": peak, "limit_bytes": limit, "cpu_max": quota, "cpu_stat": cpu_used, "events": counters}
+            assert int(cpu_used["usage_usec"]) > 0
+            assert limit == memory * MIB and peak <= limit + os.sysconf("SC_PAGE_SIZE"), (
+                service, "memory.peak", peak, "memory.max", limit)
             q, period = map(int, quota.split())
             assert q / period == cpu
-            counters = dict(line.split() for line in events)
-            self.record.setdefault("service_resources", {})[service] = {
-                "peak_bytes": int(peak), "limit_bytes": int(limit), "cpu_max": quota,
-                "cpu_stat": dict(line.split() for line in cpu_used.splitlines()), "events": counters}
             assert counters["oom"] == counters["oom_kill"] == "0", (service, counters)
         for service, path, budget in (("prometheus", "/prometheus", 1024), ("grafana", "/var/lib/grafana", 64)):
             data = self.compose("exec", "-T", service, "du", "-ak", path)

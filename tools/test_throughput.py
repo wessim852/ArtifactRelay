@@ -3,9 +3,18 @@ from unittest.mock import patch
 
 from throughput import retry_case
 from throughput_probe import check_phase, snapshot, summarize
+from failure_checks import cache_error_event
 
 
 class Throughput(unittest.TestCase):
+    def test_retains_only_bounded_cache_diagnostics(self):
+        line = (b'gateway-b-1 | {"msg":"cache","operation":"read","node":"cache-b","outcome":"error",'
+                b'"reason":"timeout","shared_id":12,"detail":"private text"}')
+        self.assertEqual(cache_error_event(line), {"gateway": "gateway-b-1", "operation": "read",
+                         "node": "cache-b", "reason": "timeout", "shared_id": 12})
+        self.assertIsNone(cache_error_event(line.replace(b"timeout", b"private text")))
+        self.assertIsNone(cache_error_event(line.replace(b"error", b"hit")))
+
     def test_retry_selects_only_the_failed_repetition(self):
         runs = [{"gateways": 2, "clients": 64, "repeat": n, "status": "passed"} for n in range(1, 4)]
         runs[-1]["status"] = "failed"

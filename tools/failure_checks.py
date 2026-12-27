@@ -130,6 +130,20 @@ def execute(command, env, budget, guard=None):
     return proc.returncode, *(data.decode(errors="replace") for data in output)
 
 
+def cache_error_event(line):
+    gateway, sep, payload = line.partition(b"|")
+    gateway = gateway.strip()
+    if not sep or gateway not in (b"gateway-a-1", b"gateway-b-1") or b'"msg":"cache"' not in payload:
+        return None
+    event = json.loads(payload)
+    if (event.get("outcome") != "error" or event.get("operation") != "read"
+            or event.get("node") not in ("cache-a", "cache-b", "cache-c")
+            or event.get("reason") not in ("timeout", "connection", "redis", "invalid_reply", "verification_deadline")
+            or not isinstance(event.get("shared_id"), int)):
+        return None
+    return {"gateway": gateway.decode(), **{k: event[k] for k in ("node", "operation", "reason", "shared_id")}}
+
+
 class Campaign:
     def __init__(self, output, binaries):
         self.output = output
@@ -174,12 +188,21 @@ class Campaign:
         # the whole stream or reading Docker's private files.
         command = ["rtk", "proxy", "docker", "compose", "-p", self.name, "-f", str(ROOT / "compose.yaml"),
                    "-f", str(self.override), "logs", "--no-color", "--no-log-prefix"]
+        errors = None
+        if "redis_errorstats" in self.record:
+            command.pop()
+            errors = self.record["cache_error_events"] = []
         entry = {"argv": command, "payload_bytes": 0}
         self.record["commands"].append(entry)
         with subprocess.Popen(command, cwd=ROOT, env=self.env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as proc:
-            for chunk in iter(lambda: proc.stdout.read(65536), b""):
+            read = proc.stdout.readline if errors is not None else proc.stdout.read
+            for chunk in iter(lambda: read(65536), b""):
                 entry["payload_bytes"] += len(chunk)
+                if errors is not None and len(errors) < 16:
+                    event = cache_error_event(chunk)
+                    if event:
+                        errors.append(event)
                 if entry["payload_bytes"] > 100 * MIB:
                     proc.kill()
                     raise AssertionError("campaign log budget exceeded")

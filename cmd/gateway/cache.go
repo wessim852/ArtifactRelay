@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net"
 	"time"
 
@@ -42,47 +43,65 @@ func newRedisCache(address string) (*redisCache, error) {
 	}}, nil
 }
 
-func (c *redisCache) read(parent context.Context, digest string) ([]byte, string) {
+func readFailure(err error) ([]byte, string, string) {
+	var network net.Error
+	var server redis.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return nil, "error", "timeout"
+	case errors.As(err, &server):
+		return nil, "error", "redis"
+	case errors.As(err, &network), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return nil, "error", "connection"
+	default:
+		return nil, "error", "invalid_reply"
+	}
+}
+
+func (c *redisCache) read(parent context.Context, digest string) ([]byte, string, string) {
 	ctx, cancel := context.WithTimeout(parent, cacheBudget)
 	defer cancel()
 	conn, err := c.pool.GetContext(ctx)
 	if errors.Is(err, redis.ErrPoolExhausted) {
-		return nil, "pool_exhausted"
+		return nil, "pool_exhausted", ""
 	}
 	if err != nil {
-		return nil, "error"
+		return readFailure(err)
 	}
 	defer conn.Close()
 	values, err := redis.Values(redis.DoContext(conn, ctx, "EVAL", cacheRead, 1, digest))
-	if err != nil || len(values) == 0 {
-		return nil, "error"
+	if err != nil {
+		return readFailure(err)
+	}
+	if len(values) == 0 {
+		return nil, "error", "invalid_reply"
 	}
 	tag, err := redis.String(values[0], nil)
 	if err != nil {
-		return nil, "error"
+		return nil, "error", "invalid_reply"
 	}
 	if len(values) == 1 && (tag == "miss" || tag == "oversized") {
-		return nil, tag
+		return nil, tag, ""
 	}
 	if len(values) != 2 || tag != "hit" {
-		return nil, "error"
+		return nil, "error", "invalid_reply"
 	}
 	body, err := redis.Bytes(values[1], nil)
 	if err != nil {
-		return nil, "error"
+		return nil, "error", "invalid_reply"
 	}
 	if len(body) > artifactLimit {
-		return nil, "oversized"
+		return nil, "oversized", ""
 	}
 	sum := sha256.Sum256(body)
 	deadline, _ := ctx.Deadline()
 	if ctx.Err() != nil || !time.Now().Before(deadline) {
-		return nil, "error"
+		return nil, "error", "verification_deadline"
 	}
 	if hex.EncodeToString(sum[:]) != digest {
-		return nil, "corrupt"
+		return nil, "corrupt", ""
 	}
-	return body, "hit"
+	return body, "hit", ""
 }
 
 func (c *redisCache) write(parent context.Context, digest string, body []byte) string {

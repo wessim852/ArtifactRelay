@@ -1,11 +1,31 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 
 from acceptance import CASES, gate, report
 from cache_checks import check_test_events
 from stress_probe import check_growth, settled
+from monitoring_checks import Monitoring
 
 
 class GateTest(unittest.TestCase):
+    def test_peak_read_stays_outside_the_container(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp)
+            for name, value in {"memory.max": "268435456", "memory.peak": "268443648",
+                                "cpu.max": "25000 100000", "cpu.stat": "usage_usec 100",
+                                "memory.events": "oom 0\noom_kill 0"}.items():
+                (path / name).write_text(value)
+            case = Mock(spec=Monitoring)
+            case.record = {}
+            case.profiles = {"grafana": (256, .25)}
+            case.cgroups = {"grafana": path}
+            with self.assertRaisesRegex(AssertionError, "268443648"):
+                Monitoring.resources(case)
+            case.compose.assert_not_called()
+            self.assertEqual(case.record["service_resources"]["grafana"]["peak_bytes"], 268443648)
+
     def test_rss_followup_requires_collection_and_settled_heap(self):
         def sample(rss, heap, gc):
             return {"process_resident_memory_bytes": rss, "go_memstats_heap_alloc_bytes": heap,

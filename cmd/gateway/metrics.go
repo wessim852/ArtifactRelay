@@ -53,7 +53,7 @@ func (m *gatewayMetrics) registerNode(node string) {
 	}
 }
 
-func (m *gatewayMetrics) cacheResult(id uint64, node, operation, result string) {
+func (m *gatewayMetrics) cacheResult(id uint64, node, operation, result, reason string) {
 	m.cache.WithLabelValues(node, operation, result).Inc()
 	if result == "corrupt" || result == "oversized" {
 		m.integrity.WithLabelValues("cache").Inc()
@@ -61,5 +61,9 @@ func (m *gatewayMetrics) cacheResult(id uint64, node, operation, result string) 
 	if result == "pool_exhausted" {
 		m.rejections.WithLabelValues("cache").Inc()
 	}
-	telemetry.Logger.Info("cache", "shared_id", id, "node", node, "operation", operation, "outcome", result)
+	logger := telemetry.Logger
+	if reason != "" {
+		logger = logger.With("reason", reason)
+	}
+	logger.Info("cache", "shared_id", id, "node", node, "operation", operation, "outcome", result)
 }

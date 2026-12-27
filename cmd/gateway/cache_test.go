@@ -1,11 +1,13 @@
 package main
 
 import (
+	"artifactrelay/internal/telemetry"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,55 @@ import (
 
 	"github.com/gomodule/redigo/redis"
 )
+
+func TestGatewayCacheReadErrorDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ reason, reply string }{
+		{"timeout", ""}, {"connection", "close"}, {"redis", "-ERR private text\r\n"},
+		{"invalid_reply", "*1\r\n+bad\r\n"}, {"invalid_reply", "?bad\r\n"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := telemetry.Logger
+			telemetry.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			t.Cleanup(func() { telemetry.Logger = logger })
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				if tc.reply == "" {
+					io.Copy(io.Discard, conn)
+					return
+				}
+				buf := make([]byte, 4096)
+				conn.Read(buf)
+				if tc.reply != "close" {
+					io.WriteString(conn, tc.reply)
+				}
+			}()
+			g, _ := cachedGateway(t, ln.Addr().String(), http.NotFoundHandler())
+			for i := 0; i < cap(g.fetches); i++ {
+				g.fetches <- struct{}{}
+			}
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, httptest.NewRequest("GET", "/artifacts/"+helloDigest, nil))
+			if w.Code != 503 || !strings.Contains(w.Body.String(), "overloaded") {
+				t.Fatal("expected origin admission rejection")
+			}
+			out := logs.String()
+			if !strings.Contains(out, `"outcome":"error"`) || !strings.Contains(out, `"reason":"`+tc.reason+`"`) ||
+				strings.Contains(out, "private text") || strings.Contains(out, ln.Addr().String()) {
+				t.Fatalf("missing or unsafe diagnostic for %s", tc.reason)
+			}
+		})
+	}
+}
 
 func cachePeer(t *testing.T) (string, redis.Conn) {
 	t.Helper()
