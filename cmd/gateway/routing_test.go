@@ -50,30 +50,54 @@ func TestRingMembershipProperties(t *testing.T) {
 	if !found {
 		t.Fatal("missing independently computed node:cache-a:0 position")
 	}
-	slices.Reverse(members)
-	members[0].Endpoint = "changed:1234"
-	permuted, _ := newRing(members)
-	if !slices.Equal(r, permuted) {
-		t.Fatal("list order/endpoints changed positions")
-	}
-	four, err := newRing(append(members, member{"cache-d", "d:6379"}))
+	reordered := slices.Clone(members)
+	slices.Reverse(reordered)
+	permuted, err := newRing(reordered)
 	if err != nil {
 		t.Fatal(err)
 	}
-	counts := map[string]int{}
-	moved, moduloMoved := 0, 0
+	if !slices.Equal(r, permuted) {
+		t.Fatal("list order changed positions")
+	}
+	updated := slices.Clone(members)
+	updated[0].Endpoint = "changed:1234"
+	relocated, err := newRing(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r, relocated) {
+		t.Fatal("endpoint changed positions")
+	}
+	extended := append(slices.Clone(members), member{"cache-d", "d:6379"})
+	four, err := newRing(extended)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := newRing(extended[:len(extended)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, fourCounts := map[string]int{}, map[string]int{}
+	moved, removed, moduloMoved := 0, 0, 0
 	for i := 0; i < 10000; i++ {
 		key := sha256.Sum256([]byte(fmt.Sprintf("artifactrelay-routing-seed-1000:%d", i)))
 		before, after := r.owner(key), four.owner(key)
+		if before != permuted.owner(key) || before != restored.owner(key) {
+			t.Fatalf("unstable ownership for %x", key)
+		}
 		counts[before]++
+		fourCounts[after]++
 		if before != after {
 			moved++
 			if after != "cache-d" {
 				t.Fatal("addition moved key to existing member")
 			}
 		}
-		if after != "cache-d" && before != after {
-			t.Fatal("removal moved key not owned by removed member")
+		if after != restored.owner(key) {
+			removed++
+			if after != "cache-d" {
+				t.Fatal("removal moved key not owned by removed member")
+			}
 		}
 		mod3, mod4 := 0, 0
 		for _, b := range key {
@@ -84,10 +108,10 @@ func TestRingMembershipProperties(t *testing.T) {
 			moduloMoved++
 		}
 	}
-	if moved == 0 || moved == 10000 || len(counts) != 3 {
+	if moved == 0 || moved == 10000 || len(counts) != 3 || len(fourCounts) != 4 || removed != moved {
 		t.Fatal("degenerate distribution/remapping")
 	}
-	t.Logf("10000 seeded keys: distribution=%v ring remapped=%d modulo remapped=%d", counts, moved, moduloMoved)
+	t.Logf("10000 seeded keys: three=%v four=%v ring added=%d removed=%d modulo moved each way=%d", counts, fourCounts, moved, removed, moduloMoved)
 	if _, err := newRing([]member{members[0], members[0]}); err == nil {
 		t.Fatal("accepted duplicate positions")
 	}

@@ -49,6 +49,42 @@ owners, configuration validation, fingerprints and 10,000 seeded ring/remapping
 properties. Distribution is measured, not guaranteed equal. The offline fourth
 member is simulated; no fourth Redis container is deployed.
 
+## Planned membership maintenance
+
+Run the opt-in exercise from the repository root with the prerequisites in
+[the failure harness guide](failure-harness.md).
+
+```sh
+rtk proxy python3 tools/failure_checks.py --scenario maintenance --repeat 1
+```
+
+The controller selects an existing artifact assigned to C. It stops Redis C
+while both gateways still use version 1. Each gateway attempts C and retrieves
+the bytes from the origin. The controller checks that neither surviving cache
+received the artifact. Restarting C leaves its ring positions intact. The next
+request refills C and a repeat request hits it.
+
+For each planned change, the controller drains both gateways, confirms both
+exited and checks that the proxy reports unavailability or a timeout. It stops
+or starts Redis C, writes one private configuration and recreates both gateways
+with that file mounted read-only. Each gateway validates the file before
+listening. The controller compares their startup versions and fingerprints with
+the independent Python calculation. Version 2 removes C. Version 3 restores
+the original members with a new fingerprint.
+
+The first proxy retrieval after each change must find the new owner empty,
+fetch verified bytes from the origin and refill the owner. Both gateways then
+serve the same artifact without another origin request. The controller checks
+the selected owner on every cache operation and compares gateway attempts with
+Redis command counts. It records the elapsed time from issuing the stop command
+through the first successful proxy retrieval. This interval includes controller
+and readiness checks and gives an upper bound on the observed interruption.
+
+The printed run directory contains the plan and input hashes. Open
+`1-maintenance/evidence.json` for the membership versions, fingerprints,
+observed responses, origin attempts, Redis reads, timings and cleanup inventory.
+The two versioned files alongside it belong to the private exercise.
+
 ## Evidence from 2026-12-23
 
 - `artifacts/ticket05/artifactrelay-ticket05-befafedc3647/`: final focused race checks
@@ -73,5 +109,4 @@ member is simulated; no fourth Redis container is deployed.
 - `artifacts/ticket03/artifactrelay-gateway-89a9f5c904cf.json`: the existing private
   origin-absence fault demo passed after JSON startup migration and cleaned up.
 
-These are local functional/race results, not hosted CI, production benchmarks or
-the later live three-to-two-to-three maintenance campaign from ticket 12.
+These results cover the local functional and race checks for ticket 05.

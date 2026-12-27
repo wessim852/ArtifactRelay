@@ -15,7 +15,7 @@ import time
 import uuid
 
 from proxy_checks import CLIENT_IMAGE, build
-from routing_checks import placement
+from routing_checks import fingerprint, placement
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -359,16 +359,109 @@ class Campaign:
     def trace(self, host):
         return self.compose("exec", "-T", host, "cat", "/events/trace")
 
-    def observer(self):
+    def observer(self, nodes=NODES):
         result = {}
-        for node in NODES:
+        for node in nodes:
             stats = self.counters(node)
             evals = stats.get("cmdstat_eval", "calls=0").split(",")[0].split("=")[1]
             result[node] = int(evals)
             assert int(stats["connected_clients"]) <= 17 and int(stats["used_memory"]) <= 64 * MIB
         return result
 
+    def check_membership(self, config, sample):
+        expected = fingerprint(config)
+        owner = placement(config)
+        phase = {"config": config, "fingerprint": expected, "owner": owner(sample["sha256"]),
+                 "gateways": {}, "first_check": len(self.record["checks"])}
+        self.record.setdefault("membership", []).append(phase)
+        for host in GATEWAYS:
+            logs = self.compose("logs", "--no-color", "--no-log-prefix", host)
+            startup = [json.loads(line) for line in logs.splitlines() if "configuration_fingerprint=" in line]
+            assert len(startup) == 1, startup
+            phase["gateways"][host] = startup[0]
+            assert startup[0]["msg"] == "configuration_fingerprint=" + expected, startup
+            assert startup[0]["membership_version"] == config["membership_version"], startup
+        return phase
+
+    def verify_membership(self, phase):
+        totals, expected = self.boundaries(phase, placement(phase["config"]))
+        checks = self.record["checks"][phase["first_check"]:]
+        attempts = sum(c["expected"]["attempts"] for c in checks)
+        assert totals["read+"] == totals["shared+"] == len(checks), totals
+        assert totals["origin+"] == totals["write+"] == attempts, totals
+        assert totals["hit"] == len(checks) - attempts, totals
+        previous = phase["redis_before"]
+        current = self.observer(previous)
+        actual = {node: current[node] - previous[node] for node in previous}
+        if "before_loss" in phase:
+            actual["redis-c"] += phase["before_loss"]["redis-c"]
+            expected["redis-c"] -= 2
+        if "redis-c" not in current:
+            assert expected["redis-c"] == 0
+            del expected["redis-c"]
+        phase["redis_reads"] = {"expected": expected, "actual": actual}
+        assert actual == expected, phase
+
+    def maintenance(self):
+        base = json.loads((ROOT / "config/gateway.json").read_text())
+        members = [m for m in base["members"] if m["id"] != "cache-c"]
+        assert len(base["members"]) == 3 and len(members) == 2
+        version = base["membership_version"]
+        reduced = dict(base, members=members, membership_version=version + 1)
+        restored = dict(base, membership_version=version + 2)
+        before, after = placement(base), placement(reduced)
+        mapping = [(before(a["sha256"]), after(a["sha256"])) for a in self.artifacts]
+        assert all(old == new or old == "cache-c" for old, new in mapping)
+        sample = next(a for a in self.artifacts if before(a["sha256"]) == "cache-c")
+        key = sample["sha256"]
+        self.record.update(sample=sample, owner="redis-c", corpus_moves=sum(a != b for a, b in mapping))
+        phase = self.check_membership(base, sample)
+        phase["redis_before"] = self.observer()
+        self.retrieve(sample, 200, None, 1)
+        # Redis loses its command counters on restart. Preserve the first interval.
+        phase["before_loss"] = self.observer()
+        self.compose("stop", "redis-c")
+        for host in GATEWAYS:
+            self.retrieve(sample, 200, None, 1, host)
+        assert all(self.redis(node, "EXISTS", key) == "0" for node in NODES[:2])
+        self.compose("start", "redis-c")
+        self.retrieve(sample, 200, None, 1)
+        self.retrieve(sample, 200, None, 0)
+        self.verify_membership(phase)
+
+        for config in (reduced, restored):
+            self.reserve()
+            start = time.monotonic()
+            self.compose("stop", *GATEWAYS)
+            for host in GATEWAYS:
+                name = self.name + "-" + host + "-1"
+                assert self.docker("inspect", "--format", "{{.State.Status}}", name).strip() == "exited"
+                assert "drain=clean" in self.compose("logs", "--no-color", host)
+            self.retrieve(sample, "offline", None, 0)
+            self.compose("stop" if config is reduced else "start", "redis-c")
+            path = self.output / ("gateway-%d.json" % config["membership_version"])
+            path.write_text(json.dumps(config))
+            override = json.loads(self.override.read_text())
+            for host in GATEWAYS:
+                override["services"][host]["volumes"] = [f"{path}:/gateway.json:ro"]
+            self.override.write_text(json.dumps(override))
+            self.compose("up", "-d", "--no-deps", "--force-recreate", "--pull", "never", *GATEWAYS)
+            self.probe("ready")
+            phase = self.check_membership(config, sample)
+            phase["redis_before"] = self.observer(NODES[:2] if config is reduced else NODES)
+            node = phase["owner"].replace("cache-", "redis-")
+            assert self.redis(node, "EXISTS", key) == "0"
+            self.retrieve(sample, 200, None, 1)
+            phase["downtime_seconds"] = time.monotonic() - start
+            assert self.redis(node, "STRLEN", key) == str(sample["size"])
+            for host in GATEWAYS:
+                self.retrieve(sample, 200, None, 0, host)
+            self.verify_membership(phase)
+
     def scenario(self, scenario, sample, node):
+        if scenario == "maintenance":
+            self.maintenance()
+            return
         if scenario == "faults":
             self.record["faults"] = self.probe("faults")
             return
@@ -438,7 +531,7 @@ class Campaign:
             self.probe("ready-peers" if scenario == "protocol" else "ready")
             self.record["status"] = "product-failed"
             self.scenario(scenario, sample, node)
-            if scenario != "protocol":
+            if scenario not in ("protocol", "maintenance"):
                 self.verify(scenario)
             self.record["status"] = "incomplete"
             for service in services:
@@ -467,21 +560,25 @@ class Campaign:
                 self.record["seconds"] = time.monotonic() - started
                 self.save()
 
-    def verify(self, scenario):
+    def boundaries(self, record, owner):
         totals = Counter()
         reads = Counter()
-        self.record["boundaries"] = {}
+        record["boundaries"] = {}
         for host in GATEWAYS:
             data = self.trace(host)
-            counts, peaks, owners = verify_trace(data, self.owner)
+            counts, peaks, owners = verify_trace(data, owner)
             reads.update(owners)
-            if host == "gateway-a" and "before_stop" in self.record:
-                before, prior, owners = verify_trace(self.record["before_stop"], self.owner)
+            if host == "gateway-a" and "before_stop" in record:
+                before, prior, owners = verify_trace(record["before_stop"], owner)
                 reads.update(owners)
                 counts.update(before)
                 peaks |= prior
-            self.record["boundaries"][host] = {"counts": counts, "peaks": peaks}
+            record["boundaries"][host] = {"counts": counts, "peaks": peaks}
             totals.update(counts)
+        return totals, {node: reads[node.replace("redis-", "cache-")] for node in NODES}
+
+    def verify(self, scenario):
+        totals, expected = self.boundaries(self.record, self.owner)
         if scenario == "faults":
             faults = self.record["faults"]
             overlap = faults["cross_gateway_cold_misses"]
@@ -498,7 +595,6 @@ class Campaign:
             assert totals["request+"] == totals["shared+"] == requests, totals
             assert totals["origin+"] == attempts, totals
         observed = self.observer()
-        expected = {node: reads[node.replace("redis-", "cache-")] for node in NODES}
         if scenario in ("cache-loss", "combined"):
             expected[self.record["owner"]] -= 1 if scenario == "cache-loss" else 2
         self.record["redis_reads"] = {"expected": expected, "actual": observed}
@@ -516,7 +612,7 @@ def summarize(cases):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=SCENARIOS)
+    parser.add_argument("--scenario", choices=(*SCENARIOS, "maintenance"))
     parser.add_argument("--repeat", type=int, choices=(1, 3), default=3)
     args = parser.parse_args()
     if not __debug__:

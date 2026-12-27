@@ -35,7 +35,10 @@ def retrieve(sample, status, code, attempts, host="proxy"):
         actual["after"] = after
         observed = after["attempts"][len(before["attempts"]):]
         assert len(observed) == attempts and all(a["path"] == path for a in observed), actual
-    if status == "survivor":
+    if status == "offline":
+        status = result["status"]
+        code = {503: "proxy_unavailable", 504: "proxy_timeout"}[status]
+    elif status == "survivor":
         status = result["status"]
         code = "proxy_unavailable" if status == 503 else None
         assert status in (200, 503), actual

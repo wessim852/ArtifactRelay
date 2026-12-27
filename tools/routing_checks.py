@@ -18,16 +18,23 @@ def placement(config):
     return owner
 
 
+def fingerprint(config):
+    canonical = {key: config[key] for key in ["schema_version", "algorithm_version", "membership_version"]}
+    canonical["virtual_nodes"] = 128
+    canonical["members"] = [{"id": m["id"], "endpoint": m["endpoint"]}
+                            for m in sorted(config["members"], key=lambda m: m["id"])]
+    return hashlib.sha256(json.dumps(canonical, separators=(",", ":")).encode()).hexdigest()
+
+
 def oracle():
     config = json.loads((Path(__file__).resolve().parents[1] / "config/gateway.json").read_text())
     owner = placement(config)
     owners = {value: owner(hashlib.sha256(value.encode()).hexdigest()) for value in ["", "hello", "world"]}
     assert owners == {"": "cache-a", "hello": "cache-b", "world": "cache-c"}, owners
-    canonical = {key: config[key] for key in ["schema_version", "algorithm_version", "membership_version"]}
-    canonical["virtual_nodes"] = 128
-    canonical["members"] = sorted(config["members"], key=lambda m: m["id"])
-    fingerprint = hashlib.sha256(json.dumps(canonical, separators=(",", ":")).encode()).hexdigest()
-    print(json.dumps({"independent_python_owners": owners, "sample_config_fingerprint": fingerprint}), flush=True)
+    reordered = dict(config, members=[{"endpoint": m["endpoint"], "id": m["id"]}
+                                      for m in reversed(config["members"])])
+    assert fingerprint(reordered) == fingerprint(config)
+    print(json.dumps({"independent_python_owners": owners, "sample_config_fingerprint": fingerprint(config)}), flush=True)
 
 
 if __name__ == "__main__":

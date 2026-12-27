@@ -13,7 +13,9 @@ rtk proxy python3 tools/origin_faults.py
 rtk proxy python3 tools/cache_checks.py --lifecycle
 ```
 
-The first command runs every scenario three times. Use `--help` for the scenario
+The first command runs the ticket 10 scenarios three times. The
+[planned membership exercise](routing.md#planned-membership-maintenance)
+requires explicit selection. Use `--help` for the scenario
 names. A single repetition is useful for diagnosis. Run the last two commands
 separately from the campaign. The raw-wire origin suite covers redirect,
 delayed headers, stalled and slow bodies, truncation, declared and actual
