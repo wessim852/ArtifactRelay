@@ -1,10 +1,33 @@
 import unittest
 
 from acceptance import CASES, gate, report
-from stress_probe import settled
+from cache_checks import check_test_events
+from stress_probe import check_growth, settled
 
 
 class GateTest(unittest.TestCase):
+    def test_package_without_tests_is_distinct_from_skipped_test(self):
+        events = [{"Action": "skip", "Package": "internal/httpserver"},
+                  {"Action": "pass", "Package": "cmd/gateway", "Test": "TestGateway"}]
+        check_test_events(events, "race")
+        with self.assertRaises(AssertionError):
+            check_test_events(events + [{"Action": "skip", "Test": "TestRequired"}], "race")
+        with self.assertRaises(AssertionError):
+            check_test_events(events[:1], "race")
+
+    def test_growth_requires_memory_accounting(self):
+        def sample(rss, idle, allocated):
+            return {"process_resident_memory_bytes": rss, "go_memstats_heap_idle_bytes": idle,
+                    "go_memstats_heap_released_bytes": 0, "go_memstats_heap_alloc_bytes": allocated,
+                    "go_goroutines": 10, "process_open_fds": 12}
+
+        rows = [sample(10, 2, 4), sample(11, 3, 4), sample(12, 4, 4)]
+        check_growth("gateway-b", rows, sample(13, 5, 4))
+        with self.assertRaises(AssertionError):
+            check_growth("gateway-b", rows, sample(13, 4, 4))
+        with self.assertRaises(AssertionError):
+            check_growth("gateway-b", rows, sample(13, 5, 6))
+
     def test_needs_each_repetition(self):
         self.assertEqual(gate(["passed", "passed"]), "incomplete")
         self.assertEqual(gate(["passed", "passed", "passed"]), "passed")

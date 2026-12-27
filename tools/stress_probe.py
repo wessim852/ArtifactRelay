@@ -66,7 +66,9 @@ def sample():
                         if name.startswith(("artifactrelay_active", "artifactrelay_origin_attempts_total",
                                             'artifactrelay_requests_total{route="artifact"',
                                             "artifactrelay_origin_peak", "artifactrelay_cache_total",
-                                            "go_goroutines", "process_open_fds", "process_resident_memory_bytes",
+                                            "go_goroutines", "go_memstats_heap_alloc_bytes",
+                                            "go_memstats_heap_idle_bytes", "go_memstats_heap_released_bytes",
+                                            "go_gc_duration_seconds_count", "process_open_fds", "process_resident_memory_bytes",
                                             "process_cpu_seconds_total"))}
     return result
 
@@ -77,6 +79,30 @@ def settled(snapshot):
         if any(snapshot[host][f'artifactrelay_active{{work="{stage}"}}'] for stage in stages):
             return False
     return True
+
+
+def check_growth(host, samples, final):
+    width = len(samples) // 3
+    assert width > 0, "insufficient samples for a resource trend"
+
+    def trend(key):
+        values = [row[key] for row in samples]
+        return [statistics.median(values[i * width:(i + 1) * width]) for i in range(3)] + [final[key]]
+
+    for key in ("process_open_fds", "go_goroutines", "process_resident_memory_bytes"):
+        series = trend(key)
+        if not series[0] < series[1] < series[2] < series[3]:
+            continue
+        if key == "process_resident_memory_bytes":
+            # Idle heap pages that Go has yet to release can remain resident.
+            # Require the increase to be accounted for and live allocations to settle.
+            idle = trend("go_memstats_heap_idle_bytes")
+            released = trend("go_memstats_heap_released_bytes")
+            allocated = trend("go_memstats_heap_alloc_bytes")
+            residual = [rss - (free - returned) for rss, free, returned in zip(series, idle, released)]
+            if residual[-1] <= residual[0] and allocated[-1] <= max(allocated[:3]):
+                continue
+        raise AssertionError(("unexplained growth", host, key, series))
 
 
 def stress(report):
@@ -143,16 +169,10 @@ def stress(report):
     received = sum(v for k, v in snapshot["origin"].items()
                    if k.startswith('artifactrelay_requests_total{route="artifact"'))
     assert attempts == received == 1, (attempts, received)
-    for host in metrics.TARGETS:
-        for key in ("process_open_fds", "go_goroutines", "process_resident_memory_bytes"):
-            values = [row["services"][host][key] for row in report["rounds"]]
-            width = len(values) // 3
-            assert width > 0, "insufficient samples for a resource trend"
-            windows = [statistics.median(values[i * width:(i + 1) * width]) for i in range(3)]
-            if windows[0] < windows[1] < windows[2] < snapshot[host][key]:
-                raise AssertionError(("unexplained growth", host, key, windows, snapshot[host][key]))
     report["generator"] = dict(line.split() for line in report["rounds"][-1]["cpu"].splitlines())
     report["generator"]["throttled"] = int(report["generator"]["nr_throttled"]) > 0
+    for host in metrics.TARGETS:
+        check_growth(host, [row["services"][host] for row in report["rounds"]], snapshot[host])
 
 
 def run():

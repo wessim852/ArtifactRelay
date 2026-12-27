@@ -15,6 +15,13 @@ class GoFailure(RuntimeError):
     pass
 
 
+def check_test_events(results, label):
+    # go test -json emits package skips for packages with no test files.
+    skipped = [row["Test"] for row in results if row["Action"] == "skip" and "Test" in row]
+    assert not skipped, skipped
+    assert any(row["Action"] == "pass" and "Test" in row for row in results), label
+
+
 def main(routing=False, full=True, overload=False, lifecycle=False, acceptance=None, reserve=None):
     root = Path(__file__).resolve().parents[1]
     ticket = "ticket09" if lifecycle else "ticket07" if overload else "ticket05" if routing else "ticket04"
@@ -118,10 +125,8 @@ def main(routing=False, full=True, overload=False, lifecycle=False, acceptance=N
             log = docker(*runner, *args)
             if acceptance:
                 results = [json.loads(line) for line in log.splitlines() if line.startswith("{")]
-                skipped = [row["Test"] for row in results if row["Action"] == "skip"]
-                assert not skipped, skipped
                 if label != "vet":
-                    assert any(row["Action"] == "pass" and "Test" in row for row in results), label
+                    check_test_events(results, label)
             else:
                 (output / (label + ".jsonl")).write_text(log)
             print("PASS: " + label, flush=True)
