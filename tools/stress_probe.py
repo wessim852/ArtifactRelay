@@ -94,6 +94,18 @@ def check_growth(host, samples, final):
         if not series[0] < series[1] < series[2] < series[3]:
             continue
         if key == "process_resident_memory_bytes":
+            # HeapAlloc includes garbage awaiting collection. A single sample
+            # between collections can be high even when the heap keeps resetting.
+            cycles = "go_gc_duration_seconds_count"
+            heap = "go_memstats_heap_alloc_bytes"
+            if cycles in final:
+                windows = [samples[i * width:(i + 1) * width] for i in range(3)]
+                floors = [min(row[heap] for row in window) for window in windows]
+                if (all(window[-1][cycles] > window[0][cycles] for window in windows)
+                        and floors[-1] <= floors[0]
+                        and final[heap] <= max(row[heap] for row in windows[-1])
+                        and final[key] <= max(row[key] for row in windows[-1])):
+                    continue
             # Idle heap pages that Go has yet to release can remain resident.
             # Require the increase to be accounted for and live allocations to settle.
             idle = trend("go_memstats_heap_idle_bytes")
@@ -171,8 +183,6 @@ def stress(report):
     assert attempts == received == 1, (attempts, received)
     report["generator"] = dict(line.split() for line in report["rounds"][-1]["cpu"].splitlines())
     report["generator"]["throttled"] = int(report["generator"]["nr_throttled"]) > 0
-    for host in metrics.TARGETS:
-        check_growth(host, [row["services"][host] for row in report["rounds"]], snapshot[host])
 
 
 def run():

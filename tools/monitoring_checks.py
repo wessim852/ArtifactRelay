@@ -12,6 +12,7 @@ import uuid
 from urllib.parse import urlencode
 
 from monitoring_logs import logs
+from stress_probe import check_growth
 from failure_checks import (ARTIFACTS, GATEWAYS, MIB, NODES, ROOT, Campaign,
                             build, digest, placement, snapshot, source_digests, verify_trace)
 
@@ -232,6 +233,10 @@ class Monitoring(Campaign):
                 self.resources()
                 self.record["redis_clients"] = {n: int(self.counters(n)["connected_clients"]) - 1 for n in NODES}
                 assert all(0 <= count <= 16 for count in self.record["redis_clients"].values())
+                stress_report = self.record["stress"]
+                final = stress_report["cleanup"][-1]["services"]
+                for host in final:
+                    check_growth(host, [row["services"][host] for row in stress_report["rounds"]], final[host])
                 self.record["status"] = "passed"
                 return
             with self.timeline(), ThreadPoolExecutor(max_workers=1) as pool:

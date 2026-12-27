@@ -199,7 +199,7 @@ def main():
                         label = repeat if attempt == 1 else f"{repeat}-retry{attempt}"
                         result = run_case(parent, name, label, binaries, manifest, owner)
                         record["cases"][name].append(result)
-                        print(label, name, result["status"], result.get("error", "")[:180], flush=True)
+                        print(label, name, result["status"], result.get("error", "")[-500:], flush=True)
                         parent.save()
                         if result["status"] != "invalid":
                             break

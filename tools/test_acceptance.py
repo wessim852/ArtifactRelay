@@ -28,6 +28,24 @@ class GateTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check_growth("gateway-b", rows, sample(13, 5, 6))
 
+    def test_final_sample_within_repeated_gc_cycles(self):
+        def sample(rss, allocated, cycles):
+            return {"process_resident_memory_bytes": rss, "go_memstats_heap_alloc_bytes": allocated,
+                    "go_gc_duration_seconds_count": cycles, "go_memstats_heap_idle_bytes": 0,
+                    "go_memstats_heap_released_bytes": 0, "go_goroutines": 10, "process_open_fds": 12}
+
+        rows = [sample(10, 2, 1), sample(18, 7, 2), sample(12, 3, 3),
+                sample(18, 6, 4), sample(14, 1, 5), sample(18, 7, 6)]
+        check_growth("gateway-a", rows, sample(18, 6, 6))
+        with self.assertRaises(AssertionError):
+            check_growth("gateway-a", rows, sample(19, 6, 6))
+        with self.assertRaises(AssertionError):
+            check_growth("gateway-a", rows, sample(18, 8, 6))
+        for row in rows:
+            row["go_gc_duration_seconds_count"] = 1
+        with self.assertRaises(AssertionError):
+            check_growth("gateway-a", rows, sample(18, 6, 1))
+
     def test_needs_each_repetition(self):
         self.assertEqual(gate(["passed", "passed"]), "incomplete")
         self.assertEqual(gate(["passed", "passed", "passed"]), "passed")
