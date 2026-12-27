@@ -14,6 +14,8 @@ from proxy_checks import assert_response, emit, request, scrape, wait_for
 
 
 def check_phase(phase, delta):
+    if delta.get("read_error") or delta.get("write_error"):
+        raise AssertionError(f"Unexpected Redis cache errors: {delta}")
     joins = delta.get("joins", 0)
     fallback = delta.get("attempts", 0)
     exhausted = delta.get("pool_exhausted", 0)
@@ -51,15 +53,28 @@ def snapshot(gateways, detail=None):
                              if key.startswith(("artifactrelay_cache_total", "artifactrelay_origin_attempts_total",
                                                 "artifactrelay_coalesced_total"))}
                        for host, lines in metrics.items()})
-    totals["write_pool_exhausted"] = sum(int(value) for lines in metrics.values() for key, value in lines.items()
-                                         if key.startswith("artifactrelay_cache_total")
-                                         and 'operation="write"' in key and 'result="pool_exhausted"' in key)
+    totals["write_pool_exhausted"] = 0
+    for host, lines in metrics.items():
+        errors = {}
+        for key, value in lines.items():
+            if not key.startswith("artifactrelay_cache_total") or not int(value):
+                continue
+            if 'operation="write"' in key and 'result="pool_exhausted"' in key:
+                totals["write_pool_exhausted"] += int(value)
+            if 'result="error"' in key:
+                operation = key.split('operation="')[1].split('"')[0]
+                node = key.split('node="')[1].split('"')[0]
+                totals[operation + "_error"] += int(value)
+                errors[f"{node} {operation}"] = int(value)
+        if detail is not None:
+            detail[host] = {"cache_errors": errors}
+    assert totals.pop("error", 0) == totals["read_error"] + totals["write_error"]
     totals["pool_exhausted"] -= totals["write_pool_exhausted"]
     if detail is not None:
         for host, lines in metrics.items():
             counts = {status: int(lines[f'artifactrelay_requests_total{{route="artifact",status="{status}"}}'])
                       for status in ("200", "503")}
-            detail[host] = counts
+            detail[host].update(counts)
             totals["overloaded"] += counts["503"]
             for stage in ("request", "shared", "origin"):
                 assert int(lines[f'artifactrelay_active{{work="{stage}"}}']) == 0, (host, stage)
@@ -143,11 +158,12 @@ def run(count, clients):
             phase["counters"] = current
             delta = phase["delta"] = {key: value - previous[key] for key, value in current.items()
                                       if key != "peak" and value != previous[key]}
+            if name == "measured":
+                origin = dict(line.rsplit(" ", 1) for line in scrape("origin"))
+                report["origin_active"] = int(origin['artifactrelay_active{work="request"}'])
+                assert report["origin_active"] == 0
             check_phase(phase, delta)
             previous = current
-        origin = dict(line.rsplit(" ", 1) for line in scrape("origin"))
-        report["origin_active"] = int(origin['artifactrelay_active{work="request"}'])
-        assert report["origin_active"] == 0
     finally:
         report["peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         emit(report)

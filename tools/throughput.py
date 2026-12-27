@@ -1,6 +1,8 @@
 """Ticket 15. Run from the repository root with python3 tools/throughput.py."""
+import argparse
 from collections import Counter
 import fcntl
+import gzip
 import json
 import os
 from pathlib import Path
@@ -19,6 +21,14 @@ from routing_checks import placement
 
 LEVELS = (1, 8, 32, 64)
 STRESS = ARTIFACTS / "ticket13/accepted-9231b1d/evidence.json"
+
+
+def retry_case(previous):
+    failed = [run for run in previous["runs"] if run["status"] == "failed"]
+    if previous["status"] != "failed" or len(failed) != 1:
+        raise ValueError("Expected a campaign with exactly one failed repetition")
+    run = failed[0]
+    return run["gateways"], run["clients"], run["repeat"]
 
 
 def configure(case, count):
@@ -95,6 +105,10 @@ def run_case(parent, binaries, count, clients, repeat):
             phase = case.record["throughput"]["phases"].get("measured", {})
             result["partial"] = {k: phase[k] for k in ("total", "failed", "successes", "rejections",
                                                        "elapsed_seconds") if k in phase}
+            for name, phase in case.record["throughput"]["phases"].items():
+                for host, details in phase.get("gateways", {}).items():
+                    if details["cache_errors"]:
+                        result.setdefault("cache_errors", {})[f"{name} {host}"] = details["cache_errors"]
         case.record.update(result)
         raise
     finally:
@@ -165,6 +179,11 @@ def report(record):
             lines.append("  " + " · ".join(f"{key} {value:.5g}" for key, value in run["metrics"].items()))
         if "partial" in run:
             lines.append("  " + str(run["partial"]))
+        if "cache_errors" in run:
+            lines.append("  Redis errors by phase, gateway, node and operation " + str(run["cache_errors"]))
+    if "retry_of" in record:
+        lines.extend(["", f"Single repetition of [the failed campaign](../{record['retry_of']}/report.md).",
+                      "The gate applies to this repetition. The previous campaign retains its original result."])
     if "aggregate" in record:
         lines.extend(interpretation(record["aggregate"]))
     for name, metrics in record.get("aggregate", {}).items():
@@ -181,8 +200,19 @@ def report(record):
 
 
 def main():
-    if not __debug__ or len(sys.argv) != 1:
-        raise SystemExit("Run with assertions enabled and no arguments")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--retry", type=uuid.UUID, help="rerun the single failed repetition of this campaign ID")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("assertions required")
+    previous = None
+    if args.retry:
+        source = ARTIFACTS / "ticket15" / args.retry.hex / "evidence.json.gz"
+        with gzip.open(source) as archive:
+            previous = json.load(archive)
+        plan = [retry_case(previous)]
+    else:
+        plan = [(count, clients, repeat) for clients in LEVELS for repeat in range(1, 4) for count in (1, 2)]
     lockfile = ARTIFACTS / "ticket10/campaign.lock"
     lockfile.parent.mkdir(exist_ok=True)
     with lockfile.open("a") as lock, tempfile.TemporaryDirectory(dir=ROOT / ".cache") as tmp:
@@ -194,12 +224,14 @@ def main():
         parent = Case(output, binaries)
         record = parent.record
         record.update(run=output.name, status="incomplete", runs=[], started=time.time(),
-                      command=["rtk", "proxy", "python3", "tools/throughput.py"], platform=platform.platform(),
+                      command=["rtk", "proxy", "python3", *sys.argv], platform=platform.platform(),
                       python=sys.version, cpu_count=os.cpu_count(), harness=[512, 2], seed=1000,
                       warmup=5, measured=30, guard_seconds=10, retries=0, monitoring=True,
                       order="manifest indices 0–31, cold then warm, client i starts at i and cycles")
         try:
-            parent.storage(24, monitoring=True)
+            if previous:
+                record["retry_of"] = args.retry.hex
+            parent.storage(len(plan), monitoring=True)
             record["docker"] = parent.docker("info", "--format", "{{.ServerVersion}} {{.CgroupVersion}} {{.MemTotal}}")
             assert record["docker"].split()[1] == "2"
             record["compose"] = parent.docker("compose", "version")
@@ -213,18 +245,24 @@ def main():
             record["stress"] = json.loads(STRESS.read_text())
             assert record["stress"]["status"] == "passed"
             build(ROOT, binaries, parent.docker, "-tags=campaign")
-            parent.storage(24, built=True, monitoring=True)
+            parent.storage(len(plan), built=True, monitoring=True)
             record["binaries"] = {p.name: digest(p) for p in binaries.iterdir()}
-            for clients in LEVELS:
-                for repeat in range(1, 4):
-                    for count in (1, 2):
-                        parent.reserve()
-                        run_case(parent, binaries, count, clients, repeat)
+            if previous:
+                for key in ("binaries", "corpus", "docker", "compose", "seed", "warmup", "measured", "guard_seconds"):
+                    if record[key] != previous[key]:
+                        raise RuntimeError(f"Retry differs from original campaign in {key}")
+                for path, identity in previous["inputs"].items():
+                    if not path.startswith("tools/") and record["inputs"].get(path) != identity:
+                        raise RuntimeError(f"Retry input changed: {path}")
+            for case in plan:
+                parent.reserve()
+                run_case(parent, binaries, *case)
             parent.storage(0, built=True, monitoring=True)
             if record["inputs"] != source_digests() or record["corpus"] != snapshot():
                 record["status"] = "invalid"
                 raise RuntimeError("inputs changed during campaign")
-            record["aggregate"] = aggregate(record["runs"])
+            if not previous:
+                record["aggregate"] = aggregate(record["runs"])
             record["status"] = "passed"
         except Exception as error:
             record["error"] = repr(error)[:1024]

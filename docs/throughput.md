@@ -9,6 +9,20 @@ rtk proxy python3 -m unittest discover -s tools -p 'test_*.py'
 rtk proxy python3 tools/throughput.py
 ```
 
+To repeat the single failed case from a campaign, pass its directory ID
+with `--retry`. For the failed two-gateway, 64-client repetition use
+
+```sh
+rtk proxy python3 tools/throughput.py --retry d5df58209da24b3fa32edf4805145893
+```
+
+The controller checks the original build hashes, service inputs, corpus
+and runtime before starting a fresh deployment. It records a separate
+result linked to the original campaign. The retry gate covers that one
+repetition. The archive retains cumulative Redis error counts by gateway,
+node and operation at each phase boundary. An unexpected error still fails
+the run, even if every successful response passed digest verification.
+
 The controller takes the acceptance lock, builds once and prints a new
 directory under `artifacts/ticket15/`. A full campaign takes at least
 14 minutes of load plus deployment and cleanup. Each of 24 runs uses a

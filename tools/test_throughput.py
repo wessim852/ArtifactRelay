@@ -1,9 +1,32 @@
 import unittest
+from unittest.mock import patch
 
-from throughput_probe import check_phase, summarize
+from throughput import retry_case
+from throughput_probe import check_phase, snapshot, summarize
 
 
 class Throughput(unittest.TestCase):
+    def test_retry_selects_only_the_failed_repetition(self):
+        runs = [{"gateways": 2, "clients": 64, "repeat": n, "status": "passed"} for n in range(1, 4)]
+        runs[-1]["status"] = "failed"
+        self.assertEqual(retry_case({"status": "failed", "runs": runs}), (2, 64, 3))
+        runs[0]["status"] = "failed"
+        with self.assertRaises(ValueError):
+            retry_case({"status": "failed", "runs": runs})
+
+    def test_cache_errors_keep_gateway_node_and_operation(self):
+        lines = ['artifactrelay_requests_total{route="artifact",status="200"} 0',
+                 'artifactrelay_requests_total{route="artifact",status="503"} 0']
+        lines.extend(f'artifactrelay_active{{work="{stage}"}} 0' for stage in ("request", "shared", "origin"))
+        lines.extend(['artifactrelay_cache_total{node="cache-a",operation="read",result="error"} 1',
+                      'artifactrelay_cache_total{node="cache-b",operation="write",result="error"} 2'])
+        detail = {}
+        with patch("throughput_probe.scrape", return_value=lines), patch("latency_probe.scrape", return_value=[
+                'artifactrelay_requests_total{route="artifact",status="200"} 0', 'artifactrelay_origin_peak 0']):
+            totals = snapshot(("gateway-a",), detail)
+        self.assertEqual((totals["read_error"], totals["write_error"]), (1, 2))
+        self.assertEqual(detail["gateway-a"]["cache_errors"], {"cache-a read": 1, "cache-b write": 2})
+
     def test_concurrent_delivery_uses_wall_time_and_excludes_rejections(self):
         result = summarize([.01, .02, .03, .04], {"proxy_unavailable": 6}, .05)
         self.assertEqual(result["total"], 10)

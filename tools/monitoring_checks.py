@@ -247,8 +247,13 @@ class Monitoring(Campaign):
                 try:
                     with self.timeline(host_load=True):
                         if throughput:
-                            probe = self.probe("throughput", *throughput)
-                            self.verify_cleanup(probe["phases"]["measured"]["stop"])
+                            try:
+                                self.probe("throughput", *throughput)
+                            finally:
+                                phases = self.record.get("throughput", {}).get("phases", {})
+                                measured = phases.get("measured", {})
+                                if "counters" in measured:
+                                    self.verify_cleanup(measured["stop"])
                         else:
                             self.probe("latency")
                 finally:
