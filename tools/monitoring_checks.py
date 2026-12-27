@@ -12,12 +12,13 @@ import uuid
 from urllib.parse import urlencode
 
 from monitoring_logs import logs
+from proxy_checks import PROXY_PROFILE
 from stress_probe import check_growth
 from failure_checks import (ARTIFACTS, GATEWAYS, MIB, NODES, ROOT, Campaign,
                             build, digest, placement, snapshot, source_digests, verify_trace)
 
 
-PROFILES = {"proxy": (32, .25), "origin": (128, .25), "prometheus": (256, .5),
+PROFILES = {"proxy": PROXY_PROFILE, "origin": (128, .25), "prometheus": (256, .5),
             "grafana": (256, .25), **dict.fromkeys(GATEWAYS, (256, 1)),
             **dict.fromkeys(NODES, (256, .5))}
 

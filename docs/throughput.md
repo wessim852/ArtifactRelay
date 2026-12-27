@@ -45,7 +45,9 @@ the campaign. Small samples make the upper percentiles sensitive to a
 few observations. Three repetitions show a range on this host.
 
 The second gateway doubles gateway CPU, request permits and origin
-capacity. The shared proxy still has 0.25 CPU and 64 request slots.
+capacity. Both deployments use 64 MiB, 0.25 CPU and 64 request slots for
+NGINX. The two-gateway stack totals 1,984 MiB, or 2,496 MiB with the harness.
+The user approved the higher proxy cap on 2026-12-27 after an OOM at 32 MiB.
 Compare delivered bytes, p99 and rejections with CPU use and throttling
 across the proxy, gateways, Redis and harness. A flat delivery rate with
 proxy CPU near its quota and frequent throttling suggests proxy pressure.
@@ -58,8 +60,9 @@ load. The harness reads its own counters around the phase. Controller CPU
 covers the Python process. Memory peaks cover each container lifetime.
 Origin peak includes prewarming. Each run checks that gateway work,
 registries and Redis pools settle within six seconds of the final delivery.
-The separate stress evidence comes from
-the accepted 128-client runs in ticket 13.
+The separate stress evidence comes from the accepted 128-client runs in
+ticket 13 at the earlier 32 MiB proxy cap. To check stress under the revised
+cap, run `rtk proxy python3 tools/acceptance.py --scenario stress` separately.
 
 `report.md` links to each compressed case record. The campaign record
 contains build and input hashes, manifest entries, ownership, environment,

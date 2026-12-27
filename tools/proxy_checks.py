@@ -16,6 +16,8 @@ import uuid
 from origin_demo import GO_IMAGE
 from origin_demo import CLIENT_IMAGE
 
+PROXY_PROFILE = (64, .25)
+
 
 class Sockets:
     def __init__(self, limit):
@@ -674,7 +676,7 @@ def main():
 
     def resources():
         profiles = {"origin": (128, .25), "gateway-a": (256, 1), "gateway-b": (256, 1),
-                    "redis-a": (256, .5), "redis-b": (256, .5), "redis-c": (256, .5), "proxy": (32, .25)}
+                    "redis-a": (256, .5), "redis-b": (256, .5), "redis-c": (256, .5), "proxy": PROXY_PROFILE}
         result = {}
         for service, (memory, cpu) in profiles.items():
             cid = compose("ps", "-q", service).strip()

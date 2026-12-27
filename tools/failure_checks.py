@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 
-from proxy_checks import CLIENT_IMAGE, build
+from proxy_checks import CLIENT_IMAGE, PROXY_PROFILE, build
 from routing_checks import fingerprint, placement
 
 
@@ -280,7 +280,7 @@ class Campaign:
         return cid, config, mounts
 
     def inspect(self, name, service):
-        memory, cpu = {"harness": (512, 2), "origin": (128, .25), "proxy": (32, .25),
+        memory, cpu = {"harness": (512, 2), "origin": (128, .25), "proxy": PROXY_PROFILE,
                        **dict.fromkeys(GATEWAYS, (256, 1)), **dict.fromkeys(NODES, (256, .5))}[service]
         cid, config, mounts = self.container(name, service, memory, cpu)
         if service == "proxy":

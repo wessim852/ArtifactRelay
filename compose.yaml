@@ -62,8 +62,8 @@ services:
     image: nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
     entrypoint: [nginx]
     command: [-g, "daemon off;"]
-    mem_limit: 32m
-    memswap_limit: 32m
+    mem_limit: 64m
+    memswap_limit: 64m
     cpus: 0.25
     ulimits:
       nofile: {soft: 1024, hard: 1024}

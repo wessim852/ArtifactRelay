@@ -178,9 +178,9 @@ def main():
             record["seed"] = manifest["seed"]
             owner = placement(json.loads((ROOT / "config/gateway.json").read_text()))
             record["profiles"] = PROFILES
-            assert sum(m for m, _ in PROFILES.values()) == 1952
+            assert sum(m for m, _ in PROFILES.values()) == 1984
             assert sum(c for _, c in PROFILES.values()) == 4.75
-            record["campaign_caps"] = [2464, 6.75]
+            record["campaign_caps"] = [2496, 6.75]
             if not args.scenario:
                 for repeat in range(1, 4):
                     parent.reserve()
