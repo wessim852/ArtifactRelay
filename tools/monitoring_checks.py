@@ -114,6 +114,9 @@ class Monitoring(Campaign):
             q, period = map(int, quota.split())
             assert q / period == cpu
             counters = dict(line.split() for line in events)
+            self.record.setdefault("service_resources", {})[service] = {
+                "peak_bytes": int(peak), "limit_bytes": int(limit), "cpu_max": quota,
+                "cpu_stat": dict(line.split() for line in cpu_used.splitlines()), "events": counters}
             assert counters["oom"] == counters["oom_kill"] == "0", (service, counters)
         for service, path, budget in (("prometheus", "/prometheus", 1024), ("grafana", "/var/lib/grafana", 64)):
             data = self.compose("exec", "-T", service, "du", "-ak", path)
@@ -214,18 +217,28 @@ class Monitoring(Campaign):
         self.record["binaries"] = {p.name: digest(p) for p in Path(self.env["ARTIFACTRELAY_BIN_DIR"]).iterdir()}
         self.run_stack()
 
-    def run_stack(self, stress=False):
+    def run_stack(self, stress=False, latency=False):
         self.reserve()
         assert not any(self.inventory().values())
         try:
             self.compose("create", "--pull", "never")
             self.inspect_stack()
-            if not stress:
+            if not stress and not latency:
                 self.seed_retention()
             self.compose("start")
             self.port = int(self.compose("port", "grafana", "3000").split(":")[1])
             self.record["status"] = "product-failed"
             self.descriptors()
+            if latency:
+                self.record["initial_keys"] = {node: int(self.redis(node, "DBSIZE")) for node in NODES}
+                assert not any(self.record["initial_keys"].values())
+                try:
+                    with self.timeline():
+                        self.probe("latency")
+                finally:
+                    self.resources()
+                self.record["status"] = "passed"
+                return
             if stress:
                 with self.timeline():
                     self.record["stress"] = self.probe("stress")

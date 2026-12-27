@@ -108,5 +108,8 @@ if __name__ == "__main__":
     elif mode == "stress":
         from stress_probe import run
         run()
+    elif mode == "latency":
+        from latency_probe import run
+        run()
     else:
         raise SystemExit("unknown probe")

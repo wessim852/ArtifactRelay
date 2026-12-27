@@ -242,12 +242,14 @@ class Campaign:
         try:
             status = self.docker("wait", name).strip()
             result = self.docker("logs", name)
+            if mode == "latency" and result:
+                self.record["latency"] = json.loads(result)
             if status != "0":
                 error = self.record["commands"][-1]["stderr"] or result
                 if "AssertionError" in error or "invalid harness resources" in error or "socket leak" in error:
                     self.record["status"] = prior
                 raise RuntimeError((mode, status, error[-500:]))
-            report = json.loads(result)
+            report = self.record["latency"] if mode == "latency" else json.loads(result)
             self.record.setdefault("resources", []).append({"mode": mode, "sockets": report["socket_peaks"],
                                                            "cgroup": report["harness_resources"]})
             self.record["status"] = prior

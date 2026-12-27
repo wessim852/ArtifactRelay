@@ -17,6 +17,8 @@ import (
 	"time"
 )
 
+var headerDelay time.Duration
+
 func newOrigin(dir string) (http.Handler, error) {
 	if err := verify(dir); err != nil {
 		return nil, err
@@ -79,6 +81,7 @@ func newOrigin(dir string) (http.Handler, error) {
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+		time.Sleep(headerDelay)
 		w.WriteHeader(http.StatusOK)
 		if _, err := io.CopyN(w, file, info.Size()); err != nil {
 			w.Outcome = "aborted"
