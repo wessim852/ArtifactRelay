@@ -106,7 +106,8 @@ def run_case(parent, binaries, count, clients, repeat):
         assert len(probe["prewarm"]) == 64 and probe["socket_peaks"]["load"] == clients
         metrics = {key: value for key, value in phase.items() if key != "started" and isinstance(value, (int, float))}
         metrics.update({key: phase["rejections"].get(key, 0) for key in ("overloaded", "proxy_unavailable")})
-        for key in ("hit", "miss", "stored", "attempts", "origin", "joins", "pool_exhausted", "write_pool_exhausted"):
+        for key in ("hit", "miss", "stored", "attempts", "origin", "origin_socket", "joins",
+                    "pool_exhausted", "write_pool_exhausted"):
             metrics[key] = phase["delta"].get(key, 0)
         metrics["origin peak"] = phase["counters"]["peak"]
         metrics["cleanup seconds"] = max(s["elapsed"] for s in case.record["cleanup_state"].values())

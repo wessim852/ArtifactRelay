@@ -17,16 +17,21 @@ def check_phase(phase, delta):
     if delta.get("read_error") or delta.get("write_error"):
         raise AssertionError(f"Unexpected Redis cache errors: {delta}")
     joins = delta.get("joins", 0)
-    fallback = delta.get("attempts", 0)
+    attempts = delta.get("attempts", 0)
+    # The gateway counts an attempt before acquiring the outbound socket.
+    socket_rejections = delta.get("origin_socket", 0)
+    fallback = attempts - socket_rejections
     exhausted = delta.get("pool_exhausted", 0)
     skipped = delta.get("write_pool_exhausted", 0)
     expected = {"hit": phase["successes"] - joins - fallback, "joins": joins,
-                "attempts": fallback, "origin": fallback, "stored": fallback - skipped,
+                "attempts": attempts, "origin_socket": socket_rejections,
+                "origin": fallback, "stored": fallback - skipped,
                 "write_pool_exhausted": skipped,
                 "pool_exhausted": exhausted,
                 "overloaded": phase["rejections"].get("overloaded", 0)}
     assert 0 <= joins < phase["successes"]
-    assert fallback <= exhausted <= fallback + expected["overloaded"]
+    assert 0 <= socket_rejections <= expected["overloaded"]
+    assert attempts <= exhausted <= fallback + expected["overloaded"]
     assert 0 <= skipped <= fallback
     assert expected["hit"] >= 0
     assert delta == {key: value for key, value in expected.items() if value}, (delta, expected)
@@ -73,13 +78,23 @@ def snapshot(gateways, detail=None):
     assert totals.pop("error", 0) == totals["read_error"] + totals["write_error"]
     totals["pool_exhausted"] -= totals["write_pool_exhausted"]
     if detail is not None:
+        successful_origins = 0
         for host, lines in metrics.items():
             counts = {status: int(lines[f'artifactrelay_requests_total{{route="artifact",status="{status}"}}'])
                       for status in ("200", "503")}
             detail[host].update(counts)
             totals["overloaded"] += counts["503"]
+            socket_rejections = detail[host]["rejections_by_stage"].get("origin_socket", 0)
+            ok = int(lines['artifactrelay_origin_results_total{outcome="ok"}'])
+            overloaded = int(lines['artifactrelay_origin_results_total{outcome="overloaded"}'])
+            assert socket_rejections == overloaded <= counts["503"], (host, socket_rejections, overloaded)
+            assert int(lines["artifactrelay_origin_attempts_total"]) == ok + overloaded
+            detail[host]["origin_results"] = {"ok": ok, "overloaded": overloaded}
+            totals["origin_socket"] += socket_rejections
+            successful_origins += ok
             for stage in ("request", "shared", "origin"):
                 assert int(lines[f'artifactrelay_active{{work="{stage}"}}']) == 0, (host, stage)
+        assert successful_origins == totals["origin"]
         assert sum(row["200"] for row in detail.values()) == totals["hit"] + totals["origin"] + totals["joins"]
     return totals
 

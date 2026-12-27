@@ -59,9 +59,12 @@ fresh connection. The ten-second guard applies to each request. No retry
 is made. Each phase drains outstanding requests before taking counters.
 Concurrent callers can join an in-flight cache read. Verified deliveries
 must equal hits plus joins plus successful origin fallbacks. A full Redis
-pool can trigger a fallback even with a warm cache. The harness requires
-matching origin attempts and responses. Each fallback must end in a store
-or a recorded write pool rejection. Unexpected misses fail the run.
+pool can trigger a fallback even with a warm cache. The gateway counts an
+attempt before acquiring an origin socket. The harness reconciles attempts
+with origin responses plus socket rejections. Each socket rejection must
+match an overloaded origin result and be covered by gateway 503s. Each
+successful fallback must end in a store or a recorded write pool rejection.
+Unexpected misses fail the run.
 
 The rate denominator includes drain time. Only verified responses count
 toward requests and bytes per second. The p50, p95 and p99 use nearest

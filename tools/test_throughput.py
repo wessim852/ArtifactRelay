@@ -35,7 +35,10 @@ class Throughput(unittest.TestCase):
 
     def test_cache_errors_keep_gateway_node_and_operation(self):
         lines = ['artifactrelay_requests_total{route="artifact",status="200"} 0',
-                 'artifactrelay_requests_total{route="artifact",status="503"} 0']
+                 'artifactrelay_requests_total{route="artifact",status="503"} 0',
+                 'artifactrelay_origin_attempts_total 0',
+                 'artifactrelay_origin_results_total{outcome="ok"} 0',
+                 'artifactrelay_origin_results_total{outcome="overloaded"} 0']
         lines.extend(f'artifactrelay_active{{work="{stage}"}} 0' for stage in ("request", "shared", "origin"))
         lines.extend(['artifactrelay_cache_total{node="cache-a",operation="read",result="error"} 1',
                       'artifactrelay_cache_total{node="cache-b",operation="write",result="error"} 2',
@@ -69,3 +72,28 @@ class Throughput(unittest.TestCase):
         for unexpected in ({"hit": 2}, {"origin": 1}, {"overloaded": 2}, {"attempts": 1}):
             with self.assertRaises(AssertionError):
                 check_phase(phase, {"hit": 3, "overloaded": 1, **unexpected})
+
+    def test_origin_socket_rejection_before_http_delivery(self):
+        phase = {"successes": 10397, "rejections": {"overloaded": 4}}
+        delta = {"hit": 8291, "pool_exhausted": 130, "stored": 111, "joins": 1980,
+                 "attempts": 127, "origin": 126, "write_pool_exhausted": 15,
+                 "overloaded": 4, "origin_socket": 1}
+        check_phase(phase, delta)
+        for key in ("origin_socket", "origin", "stored", "attempts", "overloaded"):
+            with self.assertRaises(AssertionError):
+                check_phase(phase, {**delta, key: delta[key] - 1})
+
+    def test_socket_rejection_requires_matching_origin_outcome(self):
+        lines = ['artifactrelay_requests_total{route="artifact",status="200"} 0',
+                 'artifactrelay_requests_total{route="artifact",status="503"} 1',
+                 'artifactrelay_origin_attempts_total 1',
+                 'artifactrelay_origin_results_total{outcome="ok"} 0',
+                 'artifactrelay_origin_results_total{outcome="overloaded"} 1',
+                 'artifactrelay_rejections_total{stage="origin_socket"} 1']
+        lines.extend(f'artifactrelay_active{{work="{stage}"}} 0' for stage in ("request", "shared", "origin"))
+        with patch("throughput_probe.scrape", return_value=lines), patch("latency_probe.scrape", return_value=[
+                'artifactrelay_requests_total{route="artifact",status="200"} 0', 'artifactrelay_origin_peak 0']):
+            self.assertEqual(snapshot(("gateway-a",), {})["origin_socket"], 1)
+            lines[4] = 'artifactrelay_origin_results_total{outcome="overloaded"} 0'
+            with self.assertRaises(AssertionError):
+                snapshot(("gateway-a",), {})
