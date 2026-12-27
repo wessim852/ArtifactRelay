@@ -23,6 +23,23 @@ LEVELS = (1, 8, 32, 64)
 STRESS = ARTIFACTS / "ticket13/accepted-9231b1d/evidence.json"
 
 
+def case_name(count, clients, repeat):
+    return f"{count}gw-{clients}clients-{repeat}"
+
+
+PLAN = [(count, clients, repeat) for clients in LEVELS for repeat in range(1, 4) for count in (1, 2)]
+
+
+def remaining_cases(previous):
+    if previous["status"] != "passed" or len(previous["runs"]) != 1:
+        raise ValueError("Expected a passing single-case run")
+    run, = previous["runs"]
+    case = (run["gateways"], run["clients"], run["repeat"])
+    if run["status"] != "passed" or case not in PLAN or case == PLAN[-1]:
+        raise ValueError("Expected a passing case with repetitions remaining")
+    return PLAN[PLAN.index(case) + 1:]
+
+
 def retry_case(previous):
     failed = [run for run in previous["runs"] if run["status"] == "failed"]
     if previous["status"] != "failed" or len(failed) != 1:
@@ -73,7 +90,7 @@ def resources(record, phase):
 
 
 def run_case(parent, binaries, count, clients, repeat):
-    name = f"{count}gw-{clients}clients-{repeat}"
+    name = case_name(count, clients, repeat)
     output = parent.output / name
     output.mkdir()
     case = Monitored(output, binaries)
@@ -184,6 +201,10 @@ def report(record):
     if "retry_of" in record:
         lines.extend(["", f"Single repetition of [the failed campaign](../{record['retry_of']}/report.md).",
                       "The gate applies to this repetition. The previous campaign retains its original result."])
+    if "after" in record:
+        lines.extend(["", f"Remaining cases after [the passing single case](../{record['after']}/report.md)."])
+    if "case" in record or "after" in record:
+        lines.extend(["", "The gate covers only the cases listed here. A full campaign requires all 24 cases."])
     if "aggregate" in record:
         lines.extend(interpretation(record["aggregate"]))
     for name, metrics in record.get("aggregate", {}).items():
@@ -201,18 +222,24 @@ def report(record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--retry", type=uuid.UUID, help="rerun the single failed repetition of this campaign ID")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--retry", type=uuid.UUID, help="rerun the single failed repetition of this campaign ID")
+    selection.add_argument("--case", choices=[case_name(*case) for case in PLAN],
+                           help="run one repetition with the current configuration")
+    selection.add_argument("--after", type=uuid.UUID, help="run the remaining cases after a passing single-case ID")
     args = parser.parse_args()
     if not __debug__:
         parser.error("assertions required")
     previous = None
-    if args.retry:
-        source = ARTIFACTS / "ticket15" / args.retry.hex / "evidence.json.gz"
+    if args.retry or args.after:
+        source = ARTIFACTS / "ticket15" / (args.retry or args.after).hex / "evidence.json.gz"
         with gzip.open(source) as archive:
             previous = json.load(archive)
-        plan = [retry_case(previous)]
+        plan = [retry_case(previous)] if args.retry else remaining_cases(previous)
+    elif args.case:
+        plan = [case for case in PLAN if case_name(*case) == args.case]
     else:
-        plan = [(count, clients, repeat) for clients in LEVELS for repeat in range(1, 4) for count in (1, 2)]
+        plan = PLAN
     lockfile = ARTIFACTS / "ticket10/campaign.lock"
     lockfile.parent.mkdir(exist_ok=True)
     with lockfile.open("a") as lock, tempfile.TemporaryDirectory(dir=ROOT / ".cache") as tmp:
@@ -229,8 +256,12 @@ def main():
                       warmup=5, measured=30, guard_seconds=10, retries=0, monitoring=True,
                       order="manifest indices 0–31, cold then warm, client i starts at i and cycles")
         try:
-            if previous:
+            if args.retry:
                 record["retry_of"] = args.retry.hex
+            if args.after:
+                record["after"] = args.after.hex
+            if args.case:
+                record["case"] = args.case
             parent.storage(len(plan), monitoring=True)
             record["docker"] = parent.docker("info", "--format", "{{.ServerVersion}} {{.CgroupVersion}} {{.MemTotal}}")
             assert record["docker"].split()[1] == "2"
@@ -252,8 +283,10 @@ def main():
                     if record[key] != previous[key]:
                         raise RuntimeError(f"Retry differs from original campaign in {key}")
                 for path, identity in previous["inputs"].items():
-                    if not path.startswith("tools/") and record["inputs"].get(path) != identity:
+                    if (args.after or not path.startswith("tools/")) and record["inputs"].get(path) != identity:
                         raise RuntimeError(f"Retry input changed: {path}")
+                if args.after and record["inputs"].keys() != previous["inputs"].keys():
+                    raise RuntimeError("Input files changed since the single case")
             for case in plan:
                 parent.reserve()
                 run_case(parent, binaries, *case)
@@ -261,7 +294,7 @@ def main():
             if record["inputs"] != source_digests() or record["corpus"] != snapshot():
                 record["status"] = "invalid"
                 raise RuntimeError("inputs changed during campaign")
-            if not previous:
+            if plan == PLAN:
                 record["aggregate"] = aggregate(record["runs"])
             record["status"] = "passed"
         except Exception as error:

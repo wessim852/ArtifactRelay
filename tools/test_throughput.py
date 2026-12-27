@@ -1,12 +1,22 @@
 import unittest
 from unittest.mock import patch
 
-from throughput import retry_case
+from throughput import remaining_cases, retry_case
 from throughput_probe import check_phase, snapshot, summarize
 from failure_checks import cache_error_event
 
 
 class Throughput(unittest.TestCase):
+    def test_continue_after_single_case(self):
+        run = {"gateways": 1, "clients": 32, "repeat": 1, "status": "passed"}
+        previous = {"status": "passed", "runs": [run]}
+        self.assertEqual(remaining_cases(previous), [
+            (2, 32, 1), (1, 32, 2), (2, 32, 2), (1, 32, 3), (2, 32, 3),
+            (1, 64, 1), (2, 64, 1), (1, 64, 2), (2, 64, 2), (1, 64, 3), (2, 64, 3)])
+        run["status"] = "failed"
+        with self.assertRaises(ValueError):
+            remaining_cases(previous)
+
     def test_retains_only_bounded_cache_diagnostics(self):
         line = (b'gateway-b-1 | {"msg":"cache","operation":"read","node":"cache-b","outcome":"error",'
                 b'"reason":"timeout","shared_id":12,"detail":"private text"}')

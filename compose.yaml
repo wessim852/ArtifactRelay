@@ -109,6 +109,8 @@ services:
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
       GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
       GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      # Keep Prometheus and skip the other bundled plugins during startup.
+      GF_PLUGINS_DISABLE_PLUGINS: "canvas,cloudwatch,elasticsearch,grafana-azure-monitor-datasource,grafana-postgresql-datasource,grafana-pyroscope-datasource,influxdb,jaeger,loki,mssql,mysql,opentsdb,stackdriver,tempo,zipkin"
       GF_UNIFIED_ALERTING_ENABLED: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer

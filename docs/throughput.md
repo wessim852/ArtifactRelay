@@ -26,6 +26,19 @@ These counters can identify a server error or a rejected origin admission.
 They cannot identify the cause of a client-side socket failure. An unexpected error still fails
 the run, even if every successful response passed digest verification.
 
+When a configuration fix changes the service inputs, use a new single-case
+run and continue from its passing directory ID.
+
+```sh
+rtk proxy python3 -u tools/throughput.py --case 1gw-32clients-1
+rtk proxy python3 -u tools/throughput.py --after PASSING_RUN_ID
+```
+
+The latter checks the build, runtime, corpus and source files against that
+single case and runs the next 11 repetitions in order. Each gate covers its
+own cases. Keep the earlier campaign and failure evidence alongside these
+results. A single-configuration aggregate requires all 24 runs.
+
 The controller takes the acceptance lock, builds once and prints a new
 directory under `artifacts/ticket15/`. A full campaign takes at least
 14 minutes of load plus deployment and cleanup. Each of 24 runs uses a
