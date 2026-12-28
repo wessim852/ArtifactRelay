@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from throughput import remaining_cases, retry_case
 from throughput_probe import check_phase, observe_phase, snapshot, summarize
-from failure_checks import cache_error_event
+from failure_checks import cache_error_event, record_cache_failure
 
 
 class Throughput(unittest.TestCase):
@@ -41,6 +41,15 @@ class Throughput(unittest.TestCase):
                          "node": "cache-b", "reason": "timeout", "shared_id": 12})
         self.assertIsNone(cache_error_event(line.replace(b"timeout", b"private text")))
         self.assertIsNone(cache_error_event(line.replace(b"error", b"hit")))
+        failures = []
+        record_cache_failure(failures, line)
+        verified = b'gateway-b-1 | {"msg":"origin_fetch","shared_id":12,"outcome":"ok"}'
+        record_cache_failure(failures, verified.replace(b"gateway-b", b"gateway-a"))
+        record_cache_failure(failures, verified.replace(b'12', b'13'))
+        record_cache_failure(failures, verified.replace(b'"ok"', b'"overloaded"'))
+        self.assertNotIn("origin_verified", failures[0])
+        record_cache_failure(failures, verified)
+        self.assertTrue(failures[0]["origin_verified"])
 
     def test_retry_selects_only_the_failed_repetition(self):
         runs = [{"gateways": 2, "clients": 64, "repeat": n, "status": "passed"} for n in range(1, 4)]

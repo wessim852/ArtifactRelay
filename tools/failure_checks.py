@@ -144,6 +144,25 @@ def cache_error_event(line):
     return {"gateway": gateway.decode(), **{k: event[k] for k in ("node", "operation", "reason", "shared_id")}}
 
 
+def record_cache_failure(errors, line):
+    if len(errors) < 16:
+        event = cache_error_event(line)
+        if event:
+            errors.append(event)
+            return
+    if not errors or b'"msg":"origin_fetch"' not in line:
+        return
+    gateway, sep, payload = line.partition(b"|")
+    if not sep or gateway.strip() not in (b"gateway-a-1", b"gateway-b-1"):
+        return
+    result = json.loads(payload)
+    if result.get("msg") != "origin_fetch" or result.get("outcome") != "ok":
+        return
+    for event in errors:
+        if event["gateway"] == gateway.strip().decode() and event["shared_id"] == result.get("shared_id"):
+            event["origin_verified"] = True
+
+
 class Campaign:
     def __init__(self, output, binaries):
         self.output = output
@@ -199,10 +218,8 @@ class Campaign:
             read = proc.stdout.readline if errors is not None else proc.stdout.read
             for chunk in iter(lambda: read(65536), b""):
                 entry["payload_bytes"] += len(chunk)
-                if errors is not None and len(errors) < 16:
-                    event = cache_error_event(chunk)
-                    if event:
-                        errors.append(event)
+                if errors is not None:
+                    record_cache_failure(errors, chunk)
                 if entry["payload_bytes"] > 100 * MIB:
                     proc.kill()
                     raise AssertionError("campaign log budget exceeded")
