@@ -95,8 +95,23 @@ def snapshot(gateways, detail=None):
             for stage in ("request", "shared", "origin"):
                 assert int(lines[f'artifactrelay_active{{work="{stage}"}}']) == 0, (host, stage)
         assert successful_origins == totals["origin"]
-        assert sum(row["200"] for row in detail.values()) == totals["hit"] + totals["origin"] + totals["joins"]
     return totals
+
+
+def observe_phase(gateways, previous, phase, report=None):
+    current = snapshot(gateways, phase.setdefault("gateways", {}))
+    phase["counters"] = current
+    delta = phase["delta"] = {key: value - previous[key] for key, value in current.items()
+                              if key != "peak" and value != previous[key]}
+    if report is not None:
+        origin = dict(line.rsplit(" ", 1) for line in scrape("origin"))
+        report["origin_active"] = int(origin['artifactrelay_active{work="request"}'])
+        assert report["origin_active"] == 0
+    # Preserve the original cache failure even if a caller joined rejected work.
+    check_phase(phase, delta)
+    delivered = sum(row["200"] for row in phase["gateways"].values())
+    assert delivered == current["hit"] + current["origin"] + current["joins"], (delivered, current)
+    return current
 
 
 def cpu():
@@ -168,19 +183,11 @@ def run(count, clients):
         previous = snapshot(gateways, report.setdefault("gateways", {}))
         report["baseline"] = previous
         assert previous["peak"] == 1 and previous["origin"] == previous["attempts"] == 32
+        assert sum(row["200"] for row in report["gateways"].values()) == 64
         for name, duration in (("warmup", 5), ("measured", 30)):
             phase = report["phases"][name] = {}
             load(items, clients, duration, phase)
-            current = snapshot(gateways, phase.setdefault("gateways", {}))
-            phase["counters"] = current
-            delta = phase["delta"] = {key: value - previous[key] for key, value in current.items()
-                                      if key != "peak" and value != previous[key]}
-            if name == "measured":
-                origin = dict(line.rsplit(" ", 1) for line in scrape("origin"))
-                report["origin_active"] = int(origin['artifactrelay_active{work="request"}'])
-                assert report["origin_active"] == 0
-            check_phase(phase, delta)
-            previous = current
+            previous = observe_phase(gateways, previous, phase, report if name == "measured" else None)
     finally:
         report["peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         emit(report)

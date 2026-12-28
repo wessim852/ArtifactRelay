@@ -2,11 +2,28 @@ import unittest
 from unittest.mock import patch
 
 from throughput import remaining_cases, retry_case
-from throughput_probe import check_phase, snapshot, summarize
+from throughput_probe import check_phase, observe_phase, snapshot, summarize
 from failure_checks import cache_error_event
 
 
 class Throughput(unittest.TestCase):
+    def test_failed_phase_preserves_counters_before_delivery_check(self):
+        phase = {"successes": 1, "rejections": {"overloaded": 2}, "gateways": {"a": {"200": 1}}}
+        current = {"hit": 1, "origin": 0, "joins": 1, "read_error": 1, "overloaded": 2}
+        previous = dict.fromkeys(current, 0)
+        with patch("throughput_probe.snapshot", return_value=current):
+            with self.assertRaisesRegex(AssertionError, "Unexpected Redis cache errors"):
+                observe_phase(("a",), previous, phase)
+        self.assertEqual(phase["counters"], current)
+        self.assertEqual(phase["delta"]["read_error"], 1)
+        self.assertEqual(phase["delta"]["joins"], 1)
+        report = {}
+        with patch("throughput_probe.snapshot", return_value=current), patch("throughput_probe.scrape",
+                return_value=['artifactrelay_active{work="request"} 0']):
+            with self.assertRaisesRegex(AssertionError, "Unexpected Redis cache errors"):
+                observe_phase(("a",), previous, phase, report)
+        self.assertEqual(report["origin_active"], 0)
+
     def test_continue_after_single_case(self):
         run = {"gateways": 1, "clients": 32, "repeat": 1, "status": "passed"}
         previous = {"status": "passed", "runs": [run]}
