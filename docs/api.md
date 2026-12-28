@@ -22,7 +22,7 @@ For example, a cache miss with a refused origin connection returns
 | Status | Code | Condition |
 | --- | --- | --- |
 | 413 | `request_body_not_allowed` | Positive Content-Length or transfer encoding reaches the body guard. The connection closes. |
-| 400 | `invalid_request_target` | Query including a bare question mark, escaped path, dot segment, repeated slash or extra artifact segment |
+| 400 | `invalid_request_target` | Absolute-form target, query including a bare question mark, escaped path, dot segment, repeated slash or extra artifact segment |
 | 404 | `route_not_found` | Unknown route, including bare `/artifacts` |
 | 405 | `method_not_allowed` | Method other than GET on a single artifact route. Includes `Allow: GET`. |
 | 400 | `invalid_digest` | Empty, malformed, uppercase or wrong-length digest |
