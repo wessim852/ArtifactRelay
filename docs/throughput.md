@@ -2,7 +2,11 @@
 
 Use the host, images, Go caches and verified corpus described in
 [acceptance](acceptance.md). Run from the repository root with assertions
-enabled. Keep other load tests and builds outside the measurement windows.
+enabled. The controller also reads the local combined stress index at
+`artifacts/ticket13/accepted-9231b1d/evidence.json`. A clean checkout
+requires the retained local evidence for this command. See the
+[evidence guide](evidence.md) for the dependency. Keep other load tests
+and builds outside the measurement windows.
 
 ```sh
 rtk proxy python3 -m unittest discover -s tools -p 'test_*.py'
@@ -10,10 +14,10 @@ rtk proxy python3 tools/throughput.py
 ```
 
 To repeat the single failed case from a campaign, pass its directory ID
-with `--retry`. For the failed two-gateway, 64-client repetition use
+with `--retry`. Use the ID for the failed case with matching inputs.
 
 ```sh
-rtk proxy python3 tools/throughput.py --retry d5df58209da24b3fa32edf4805145893
+rtk proxy python3 tools/throughput.py --retry FAILED_RUN_ID
 ```
 
 The controller checks the original build hashes, service inputs, corpus
@@ -23,8 +27,10 @@ repetition. The archive retains cumulative Redis error counts by gateway,
 node and operation at each phase boundary. It also records cumulative
 rejections by stage and captures Redis error statistics on a cache error.
 These counters can identify a server error or a rejected origin admission.
-They cannot identify the cause of a client-side socket failure. An unexpected error still fails
-the run, even if every successful response passed digest verification.
+They cannot identify the cause of a client-side socket failure. The current
+strict gate fails on cache errors even if every response passes verification.
+The accepted historical comparison used the explicitly approved exception
+described in the [evidence guide](evidence.md).
 
 When a configuration fix changes the service inputs, use a new single-case
 run and continue from its passing directory ID.

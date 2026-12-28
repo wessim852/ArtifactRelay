@@ -1,9 +1,12 @@
 # Repeated correctness and resource acceptance
 
-Run from the project root with Python 3.11+, RTK, Docker Compose, cgroup v2,
+Start with the [fresh checkout instructions](walkthrough.md). Run from the
+project root with Python 3.11+, RTK, Docker Compose, cgroup v2,
 the pinned images, the verified seed 1000 corpus and the project Go caches.
 The race workflow uses the host GCC wrapper and a read-only Nix store mount.
-Another host needs a compatible compiler setup.
+The runner resolves `/run/current-system/sw/bin/gcc` and mounts `/nix/store`.
+Another host needs a compatible compiler setup. The single origin-loss demo
+uses the pinned Go container without the host compiler.
 
 ```sh
 rtk proxy python3 -m unittest discover -s tools -p test_acceptance.py

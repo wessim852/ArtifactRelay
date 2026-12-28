@@ -18,11 +18,12 @@ does not relax gateway artifact verification: the private Go gateways emit
 HTTP/1.1 and verify complete bytes before delivery. NGINX is not an independent
 validator of an arbitrarily faulty upstream's response syntax or artifact body.
 
-From the repository root, using the existing immutable fixture corpus and Go
-module/build caches:
+For a new checkout use the [walkthrough](walkthrough.md), including the
+unique project name and user IDs. From the repository root, using the
+existing immutable fixture corpus and Go module/build caches:
 
 ```sh
-rtk python tools/proxy_checks.py build
+rtk proxy python3 tools/proxy_checks.py build
 rtk docker compose up -d --pull never
 rtk curl -i http://127.0.0.1:8080/artifacts/bad
 rtk docker compose down
@@ -72,7 +73,7 @@ them. Each container uses two five-MiB files and a nonblocking one-MiB buffer.
 Records can drop during bursts. Export evidence before expiry or rotation.
 Logs are diagnostic and cannot establish correctness on their own.
 
-Run `rtk python3 tools/monitoring_checks.py` for a fresh, isolated profile
+Run `rtk proxy python3 tools/monitoring_checks.py` for a fresh, isolated profile
 with the private campaign build. It checks live dashboard queries, limits,
 retention, retrieval during monitoring loss, log rotation and drops. It saves
 evidence under artifacts/ticket11 before removing its own containers and volumes.
