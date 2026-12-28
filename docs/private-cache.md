@@ -1,7 +1,7 @@
 # Verified single-owner cache
 
-Ticket 04 introduced the Redis cache. Ticket 05 replaces the positional arguments
-with a strict JSON configuration; see [Cache routing](routing.md).
+The gateway reads its Redis membership and limits from a strict JSON
+configuration. See [Cache routing](routing.md).
 
 ```sh
 rtk proxy /tmp/artifactrelay-gateway /path/to/gateway.json
@@ -86,7 +86,6 @@ measured runtime profiles. This race setup needs adaptation on another host.
 - Initial race attempts were blocked by disabled CGO and then missing GCC;
   only the later host-assisted runs above count as passing race evidence.
 
-Evidence is local and ignored by Git. No hosted CI was run. Multi-owner routing,
-coalescing, the proxy topology and sustained eviction/load acceptance remain
-with their later tickets. A cache outage can increase origin load, bounded here
-by the existing origin permits rather than retries or a negative cache.
+The [evidence guide](evidence.md) covers the multi-node deployment and
+sustained load. A cache outage can increase origin load. Each gateway
+limits concurrent origin operations to four.

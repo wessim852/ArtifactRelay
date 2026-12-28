@@ -13,17 +13,17 @@ rtk proxy python3 tools/origin_faults.py
 rtk proxy python3 tools/cache_checks.py --lifecycle
 ```
 
-The first command runs the ticket 10 scenarios three times. The
+The first command runs the failure scenarios three times. The
 [planned membership exercise](routing.md#planned-membership-maintenance)
 requires explicit selection. Use `--help` for the scenario
 names. A single repetition is useful for diagnosis. Run the last two commands
 separately from the campaign. The raw-wire origin suite covers redirect,
 delayed headers, stalled and slow bodies, truncation, declared and actual
 oversize, refusal and error responses. Its independent connection records are
-under [artifacts/ticket03](../artifacts/ticket03/). Run the last command
+under `artifacts/ticket03/`. Run the last command
 separately for the Go race checks, including the 32-caller barrier, cancellation,
 SIGTERM, SIGKILL, stalled delivery, forced cleanup and restart. It also runs vet
-and the full suite. Its JSONL results are under [artifacts/ticket09](../artifacts/ticket09/).
+and the full suite. Its JSONL results are under `artifacts/ticket09/`.
 Keep these build and race checks outside measured workloads.
 
 Each scenario creates a fresh Compose project. The private fixture replaces the

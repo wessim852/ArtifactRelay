@@ -29,8 +29,8 @@ rejections by stage and captures Redis error statistics on a cache error.
 These counters can identify a server error or a rejected origin admission.
 They cannot identify the cause of a client-side socket failure. The current
 strict gate fails on cache errors even if every response passes verification.
-The accepted historical comparison used the explicitly approved exception
-described in the [evidence guide](evidence.md).
+The [evidence guide](evidence.md) describes the historical comparison and
+its criteria for accounting for timeout fallbacks.
 
 When a configuration fix changes the service inputs, use a new single-case
 run and continue from its passing directory ID.
@@ -86,7 +86,7 @@ few observations. Three repetitions show a range on this host.
 The second gateway doubles gateway CPU, request permits and origin
 capacity. Both deployments use 64 MiB, 0.25 CPU and 64 request slots for
 NGINX. The two-gateway stack totals 1,984 MiB, or 2,496 MiB with the harness.
-The user approved the higher proxy cap on 2026-12-27 after an OOM at 32 MiB.
+The proxy cap increased on 2026-12-27 after an OOM at 32 MiB.
 Compare delivered bytes, p99 and rejections with CPU use and throttling
 across the proxy, gateways, Redis and harness. A flat delivery rate with
 proxy CPU near its quota and frequent throttling suggests proxy pressure.
@@ -99,8 +99,8 @@ load. The harness reads its own counters around the phase. Controller CPU
 covers the Python process. Memory peaks cover each container lifetime.
 Origin peak includes prewarming. Each run checks that gateway work,
 registries and Redis pools settle within six seconds of the final delivery.
-The separate stress evidence comes from the accepted 128-client runs in
-ticket 13 at the earlier 32 MiB proxy cap. To check stress under the revised
+The original 128-client stress runs used the earlier 32 MiB proxy
+configuration. To check stress under the revised
 cap, run `rtk proxy python3 tools/acceptance.py --scenario stress` separately.
 
 `report.md` links to each compressed case record. The campaign record

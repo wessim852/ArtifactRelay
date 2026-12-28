@@ -1,6 +1,6 @@
-# Private fixture origin (ticket01)
+# Private fixture origin
 
-The fixture tool now accepts `serve DIRECTORY`. It verifies the entire approved
+The fixture tool accepts `serve DIRECTORY`. It verifies the entire
 version-1 corpus before listening on port 8080, reusing the generator's actual
 size/digest, regular-file, manifest and 320 MiB budget checks. It does not generate,
 copy or preload the corpus.
@@ -18,11 +18,12 @@ The handler streams an open file using Go's bounded copy machinery. A read/write
 failure after headers aborts the connection. Header waiting is bounded to one
 second, response writes to five seconds and idle connections to five seconds.
 The native header parser limit is 8,192 bytes with Go's parser allowance, not an
-exact wire-byte limit or the future gateway's connection/admission policy.
+exact wire-byte limit. The gateway enforces separate connection and admission limits.
 
 The corpus must stay immutable throughout serving. Startup verification and the
 read-only bind mount establish that contract; they do not defend against a host
-operator replacing files behind the mount. Gateway verification is a separate ticket.
+operator replacing files behind the mount. The gateway independently verifies
+each retrieved artifact.
 
 ## Reproduce the isolated demonstration
 
@@ -65,7 +66,7 @@ data and unrelated resources are preserved.
   including Go typechecking.
 - `artifacts/ticket01/full-suite-final.json`: pinned
   `go test -mod=readonly -json -count=1 ./...` passed both packages against a
-  dedicated live Redis with approved feasibility limits. There were 313 passing
+  dedicated live Redis with the configured resource limits. There were 313 passing
   test/subtest events, zero failures and zero skips. Owned resources removed.
 - Focused origin tests passed after the initial compile failure for the missing
   constructor. They observe exactly 262 incoming requests for 262 successful
@@ -77,8 +78,5 @@ data and unrelated resources are preserved.
   The reviewer confirmed the fix. `focused-tests.json` retains final focused results.
   Earlier full-suite and demonstration evidence is retained alongside final runs.
 
-Race detection and saturation/slow-consumer load measurements were not run for
-ticket01. Full application acceptance and benchmark campaigns remain unverified.
-At the implementation handoff, this directory had no `.git` metadata, so source
-reviews were performed instead of a commit-based review. Git initialization and
-publication were subsequently authorized by the user.
+These origin checks cover fixture integrity and HTTP behavior. The
+[evidence guide](evidence.md) covers the later race, stress and benchmark runs.

@@ -1,6 +1,6 @@
 # Bounded overload and dependency stalls
 
-Run the ticket07 checks from the repository root:
+Run the overload checks from the repository root:
 
 ```sh
 rtk python tools/overload_checks.py
@@ -20,7 +20,7 @@ Failures, commands, JSON test events and container profiles remain under
 | Contract | Observation |
 | --- | --- |
 | 32 admitted requests, including delivery | Native HTTP clients leave 32 one-MiB responses unread with deliberately small server write buffers; request 33 receives 503 within 250 ms. |
-| 32 shared retrievals, including abandoned work | The approved shared-work component seam holds distinct loads, rejects a new digest within 250 ms, allows an existing digest to join and exercises completion/deadline cleanup. Lower origin/Redis limits cannot mask this check. |
+| 32 shared retrievals, including abandoned work | The registry test holds distinct loads, rejects a new digest within 250 ms, allows an existing digest to join and exercises completion/deadline cleanup. Lower origin/Redis limits cannot mask this check. |
 | Four origin fetches/sockets | Four distinct cold HTTP requests hold the origin behind a barrier; an excess digest receives 503 within 250 ms without a new origin attempt. Abandonment retains shared work; completion permits a fresh verified request. |
 | 64 inbound sockets | Native connection-state events confirm 32 idle keep-alive and 32 header-reading sockets before connection 65 must close within 250 ms. Closure events establish capacity release. |
 | Eight Redis sockets per node, including idle and dialing | Controlled real-Redis replies hold eight distinct reads; an excess operation falls back without another dial. A separately labeled synthetic dial barrier holds eight pool reservations before real network acquisition; excess read/refill cannot reserve another socket. Real idle sockets remain counted. |
@@ -64,5 +64,5 @@ and process observations. Neither is a sustained throughput measurement.
 
 No retries, breakers, cooldowns or negative cache are added. In-flight caps do not
 bound failure rate or connection churn. Local cancellation closes local I/O; it
-cannot revoke a Redis command already executing remotely. Proxy behavior and the
-longer throughput/128-client stress campaigns belong to their separate tickets.
+cannot revoke a Redis command already executing remotely. See the
+[throughput](throughput.md) and [stress](acceptance.md) guides for sustained load.

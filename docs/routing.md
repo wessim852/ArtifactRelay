@@ -9,9 +9,8 @@ Schema and algorithm versions are both `1`; membership versions are positive.
 All fields are required. Configuration is limited to 64 KiB and rejects unknown
 fields, duplicate keys, nulls, incorrect field casing, trailing JSON and invalid
 values before opening the listener. Limits and millisecond deadlines must match
-the fixed profile in the example. This ticket does not make the approved resource
-envelope tunable. Existing request, origin and Redis bounds remain in effect;
-shared-work admission and its deadline belong to the subsequent lifecycle ticket.
+the fixed profile in the example. The [shared retrieval registry](shared-retrievals.md)
+enforces its own limit of 32 active digests and a three-second deadline.
 
 There must be 1–16 members. IDs contain 1–32 lowercase ASCII letters, digits,
 underscores or hyphens. IDs and explicit endpoint strings must be unique, with
@@ -109,4 +108,4 @@ The two versioned files alongside it belong to the private exercise.
 - `artifacts/ticket03/artifactrelay-gateway-89a9f5c904cf.json`: the existing private
   origin-absence fault demo passed after JSON startup migration and cleaned up.
 
-These results cover the local functional and race checks for ticket 05.
+These results cover local routing and configuration checks under the race detector.

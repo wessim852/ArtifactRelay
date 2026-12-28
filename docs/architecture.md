@@ -1,4 +1,4 @@
-# Explaining ArtifactRelay in an interview
+# ArtifactRelay architecture
 
 A client knows a file's SHA-256 and asks NGINX for the entire file. NGINX
 selects a gateway by round robin. That gateway chooses a cache owner by

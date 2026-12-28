@@ -1,6 +1,6 @@
 # Verified single gateway
 
-Ticket 02 adds `cmd/gateway`. Build with the pinned Go 1.27.5 toolchain:
+Build `cmd/gateway` with the pinned Go 1.27.5 toolchain:
 
 ```sh
 rtk go build -o /tmp/artifactrelay-gateway ./cmd/gateway
@@ -8,14 +8,12 @@ rtk proxy /tmp/artifactrelay-gateway /path/to/gateway.json
 ```
 
 The command validates the origin and versioned membership configuration before
-listening on port 8080. See [Cache routing](routing.md) for the JSON format added
-in ticket 05. Deploy on the private Docker network without publishing this port.
+listening on port 8080. See [Cache routing](routing.md) for the JSON format.
+Deploy on the private Docker network without publishing this port.
 
-Ticket 04 introduced the Redis cache behavior; see
-[Verified single-owner cache](private-cache.md) for behavior and reproduction.
-
-Ticket 06 adds [independent shared retrievals](shared-retrievals.md), so overlapping
-requests for one digest share work within this gateway.
+The gateway reads from [one Redis owner](private-cache.md) and uses
+[shared retrievals](shared-retrievals.md) to serve overlapping requests
+for one digest within the same gateway.
 
 Candidates are read through a 1 MiB plus one detection-byte limit, then verified
 with standard-library SHA-256 before any success headers or artifact bytes are
@@ -23,7 +21,7 @@ sent. Declared length never determines allocation. Empty artifacts return 200
 with `Content-Length: 0`; absence still requires an origin attempt. Success uses
 `application/octet-stream`, exact Content-Length and `Cache-Control: no-store`.
 
-Validation runs in the approved order: native parsing/body, original target and
+Validation runs in this order: native parsing/body, original target and
 route, method, digest, unsupported features, admission, retrieval. Rejected bodies
 cause connection closure without draining. HEAD errors omit body and length.
 Errors are stable JSON codes without upstream details. Unexpected pre-commit
@@ -39,9 +37,9 @@ The two-second origin budget includes acquisition, headers, body and verificatio
 and is capped by the request's remaining five-second budget. A socket write
 deadline also bounds slow delivery. Header/idle timeouts are one/five seconds.
 Origin calls use identity encoding, fresh connections and no environment proxy,
-credentials, redirects, decompression or automatic replay. This ticket adds no
-cache, coalescing, retries or negative caching. The origin remains a single point
-of failure; full buffering trades streaming latency for the integrity invariant.
+credentials, redirects, decompression or automatic replay. The origin remains
+a single point of failure for cache misses. Buffering the entire file delays
+the first byte until verification finishes.
 
 ## Reproduce private integration
 
@@ -137,7 +135,7 @@ Run `rtk python tools/cache_checks.py --lifecycle` for three focused race
 repetitions, vet and the full race suite using disposable Redis nodes. The
 runner saves commands and test events under `artifacts/ticket09/`.
 
-The day-7 lifecycle checks on 2026-12-26 used real SIGTERM and SIGKILL with
+The lifecycle checks on 2026-12-26 used real SIGTERM and SIGKILL with
 active requests, including a caller that disconnected before SIGTERM. The
 abandoned retrieval populated Redis before exit. A crash interrupted delivery,
 and a fresh client request after restart caused the next origin fetch. A TCP

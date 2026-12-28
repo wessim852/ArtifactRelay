@@ -10,9 +10,9 @@ Its native status parser has a legacy HTTP/0.9 fallback; this is not an error
 that `error_page` can normalize. The upstream implementation is visible in
 [NGINX's proxy status parser](https://github.com/nginx/nginx/blob/master/src/http/modules/ngx_http_proxy_module.c).
 
-On 2026-12-26 the user explicitly approved keeping stock NGINX, documenting this
-exception and limiting normalization to protocol errors NGINX recognizes. The
-harness retains the malformed-status observation and separately requires 503
+The deployment uses stock NGINX and normalizes only protocol errors its
+parser recognizes. The harness retains the malformed-status observation
+and separately requires 503
 JSON for an invalid Content-Length response that NGINX rejects. The exception
 does not relax gateway artifact verification: the private Go gateways emit
 HTTP/1.1 and verify complete bytes before delivery. NGINX is not an independent
@@ -122,7 +122,7 @@ HEAD-only identity `sub_filter` suppresses that generated length on JSON errors,
 including target/body guards and proxy failures. HEAD emits no body to rewrite;
 all other methods use an empty match and bypass the filter. GET artifact bytes,
 JSON bodies and exact success lengths remain unchanged. This uses the pinned
-stock image's existing module, without changing gateway code or the approved
+stock image's existing module, without changing gateway code or the
 malformed-status exception. Native parser responses retain their documented
 separate framing behavior.
 
@@ -183,11 +183,10 @@ one-second timer. Native parser outcomes are distinct from application JSON.
 
 ## Recorded core demonstration
 
-The complete ticket08 campaign on 2026-12-26 passed in
-`artifacts/ticket08/artifactrelay-ticket08-ee11985a28fa/evidence.json`. This is
-the delivery plan's day-7 core demonstration, not full-system acceptance or a
-throughput result. It preserves all earlier failures, including the strict
-protocol-normalization failure that led to the approved exception.
+The two-gateway integration campaign passed on 2026-12-26. Its record at
+`artifacts/ticket08/artifactrelay-ticket08-ee11985a28fa/evidence.json`
+includes the earlier malformed-status failure. The [evidence guide](evidence.md)
+covers full-system acceptance and throughput separately.
 
 All 262 artifacts verified through each gateway and the proxy. Origin fault
 checks preserved 404/502/504 JSON, the real gateway overload check preserved 503,
@@ -234,7 +233,7 @@ repetitions passed 165 tests/subtests, three stopped-owner repetitions passed,
 vet passed, and the full race suite passed 474 tests/subtests across three
 packages (477 pass events including package results), with zero failures or
 skips. These are local executed checks; hosted CI and throughput campaigns were
-not run for ticket08.
+outside this integration run.
 
 The HEAD review regression failed before the fix in
 `artifacts/ticket08/artifactrelay-ticket08-9dda2d9a4446/evidence.json` and passed

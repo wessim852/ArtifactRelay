@@ -39,7 +39,7 @@ rtk go test -race ./cmd/gateway -run 'TestSharedRetrieval|TestGatewayShared' -co
 Tests hold a cold HTTP origin behind an explicit barrier while 32 requests are
 admitted, observe one origin attempt, cancel the initiator, a waiter or all
 callers, and verify remaining responses. They also check immediate request
-rejection and origin permit reuse. The approved component seam holds 32 distinct
+rejection and origin permit reuse. The registry test holds 32 distinct
 retrievals independently of lower dependency caps; it checks abandonment,
 joining at capacity, deadline expiry, fresh attempts after success/failure,
 and simultaneous ready completion/cancellation. The HTTP test additionally

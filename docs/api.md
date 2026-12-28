@@ -54,7 +54,7 @@ with different headers or a non-JSON body. The pinned Go server targets
 header can time out without a response.
 
 NGINX rejects conflicting Content-Length and chunked framing before the
-application body guard. The approved legacy HTTP/0.9 fallback can pass a
+application body guard. NGINX's legacy HTTP/0.9 fallback can pass a
 malformed upstream status line that the client rejects. See the [proxy contract](proxy.md#native-http-allowances)
 for the fresh and pipelined cases and the [gateway guide](private-gateway.md)
 for direct behavior.

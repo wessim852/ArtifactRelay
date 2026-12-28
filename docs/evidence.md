@@ -8,8 +8,8 @@ Linux host and synthetic fixtures.
 
 ## Fresh-start record, 2026-12-28
 
-I cloned revision `61abf245385e5a8f1d9c11f4951727649b53648a` locally into
-a new directory with empty Go caches. The pinned Go image downloaded and
+The demo ran from a fresh clone of `61abf245385e5a8f1d9c11f4951727649b53648a`
+with empty Go caches. The pinned Go image downloaded and
 verified the modules, generated the corpus and verified all 262 files.
 The corpus hashes matched the benchmark records. The campaign build matched
 the gateway and fixture hashes of the final scaling retry. The first setup
@@ -41,12 +41,12 @@ observer saw one request for each initial load and zero on the last repeat.
 During the outage the observer was unavailable. The gateway trace establishes
 the attempts and their bounds. The elapsed times illustrate one run.
 
-I also ran the manual steps with the ordinary origin in that checkout.
+The manual walkthrough used the ordinary origin in the same checkout.
 The nine services started. The loopback API returned `invalid_digest`
 for the malformed path. Both downloads matched the first manifest digest
 `9624a43eb5b992b3bead6805ba2733b7fc48312c4df5c577aff5f726300dd668`.
 The Grafana API returned the retrieval dashboard with 12 panels. After
-checking the two disposable volumes, I removed them with the demo stack.
+inspection, cleanup removed the two disposable volumes with the demo stack.
 The project label matched zero remaining containers, networks or volumes.
 
 ## Reproduction and evidence index
@@ -59,11 +59,11 @@ using a result.
 | Check | Command | Local record |
 | --- | --- | --- |
 | API, failure, cancellation and resource acceptance | `rtk proxy python3 tools/acceptance.py` | `artifacts/ticket13/accepted-9231b1d/report.md` and `evidence.json` |
-| Membership change | `rtk proxy python3 tools/failure_checks.py --scenario maintenance --repeat 1` | Ticket 13 report, maintenance rows |
+| Membership change | `rtk proxy python3 tools/failure_checks.py --scenario maintenance --repeat 1` | Combined acceptance report, maintenance rows |
 | Dashboard and monitoring loss | `rtk proxy python3 tools/acceptance.py --scenario monitoring` | `artifacts/ticket13/5320a36b28c9468d89ec27298f7df282/1-monitoring/evidence.json.gz` |
 | Paired latency | `rtk proxy python3 tools/latency.py` | `artifacts/ticket14/bc8b14b32444499aaf6faf78b2a5e95d/report.md` |
 | Scaling | `rtk proxy python3 tools/throughput.py` | `artifacts/ticket15/accepted-1352857d.md` |
-| Stress diagnostic | `rtk proxy python3 tools/acceptance.py --scenario stress` | Ticket 13 report, stress rows |
+| Stress diagnostic | `rtk proxy python3 tools/acceptance.py --scenario stress` | Combined acceptance report, stress rows |
 | Go race checks and vet | `rtk proxy python3 tools/routing_checks.py` | `artifacts/ticket05/artifactrelay-ticket05-ecf408a0921c/` |
 | Python checks | `rtk proxy python3 -m unittest discover -s tools -p 'test_*.py'` | Terminal output |
 
@@ -83,14 +83,14 @@ for that dependency.
 
 ## What changed since acceptance
 
-Ticket 13 combined 45 non-stress deployments from `7958f01` and three
+The acceptance campaign combined 45 non-stress deployments from `7958f01` and three
 stress runs from `9231b1d`. The original failed report and the three
 diagnostic reports remain separate. The combined index records 19 passed
 gates, including the race suite and vet. That profile used 32 MiB for
 NGINX. The [report](acceptance.md) describes the checks and the local
 combined report links the raw records.
 
-After an OOM in a scaling pilot, the approved proxy cap rose to 64 MiB.
+After an OOM in a scaling pilot, the proxy cap rose from 32 to 64 MiB.
 Grafana later disabled 15 unused plugins. The gateway added cache-read
 failure reasons and the harness added diagnostic accounting. The fixture
 campaign build gained a synthetic header delay. The changes affect
@@ -147,7 +147,7 @@ production network latency.
 
 ## Scaling and retained failures
 
-The approved comparison selected 24 passing cases with 190,597 verified
+The comparison includes 24 passing cases with 190,597 verified
 deliveries. The first 12 used the original Grafana configuration. The
 remaining cases used the reduced plugin set. Both topologies at each
 client count used the same monitoring configuration. The last three
@@ -164,14 +164,15 @@ and often throttled. A fast rejection frees a closed-loop client sooner.
 Use verified bytes, latency and rejections together. Three repetitions
 support a local comparison with no general speedup guarantee.
 
-The user approved the mixed monitoring configurations and fully accounted
-timeout fallbacks for this comparison. The selected runs had zero cache
-errors under the strict gate. Earlier failures remain outside the aggregate.
+The comparison allows different monitoring configurations across client
+levels and fully accounted timeout fallbacks. All selected runs recorded
+zero cache errors under the strict checks. Earlier failures remain outside
+the aggregate.
 The cause of the cache deadlines is unresolved. Preserve the failed measured
 case `artifacts/ticket15/1dc459e34b2c4e68a6469debe0007900/`, the original
 OOM pilot `artifacts/ticket15/pilot-9f4d69bef4204954b7d2850e1e8f7185/`
 and the failure records linked by the accepted report. The failed RSS
-trend and Grafana excursion in ticket 13 also remain evidence of those
+trend and Grafana excursion in the stress campaign also remain evidence of those
 individual runs. A successful retry cannot explain the original event.
 
 ## When to repeat measurements
@@ -187,10 +188,9 @@ original and replacement records with the reason for each rerun.
 
 ## Acceptance result
 
-The fresh-start walkthrough and interview handoff are complete. The
-accepted local evidence spans the revisions identified above. The current
-build passed the affected checks, and the earlier aggregate remains the
-record of the complete repeated acceptance matrix. A claim of a new
-single-revision acceptance campaign would require all three repetitions
-of the full matrix on this build. The throughput experiment still needs the
-retained stress index. The source checkout alone reproduces the demo.
+The fresh checkout passed retrieval, cache verification, failure recovery,
+dashboard checks and cleanup. The full repeated acceptance matrix covers
+the earlier revisions listed above. The current build passed the targeted
+reruns, including stress, monitoring, cache failures and paired latency.
+The source checkout alone reproduces the demo. The throughput experiment
+also requires the retained stress index.

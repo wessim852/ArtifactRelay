@@ -1,8 +1,7 @@
 # Origin fault acceptance
 
-Ticket 03 exercises the existing verified gateway at its HTTP boundary. The
-gateway implementation already handles these faults; this ticket adds repeatable
-fault generation and acceptance evidence rather than another parser or retry layer.
+The fault harness sends controlled HTTP responses from a replacement origin
+and checks the gateway's error handling, verification and deadlines.
 
 Run the private campaign with Docker and the verified fixture corpus present:
 
@@ -86,11 +85,11 @@ all 262 artifacts with matching fixture snapshots and complete cleanup.
 the full suite includes the final expanded cases. Existing gateway behavior
 passed these new acceptance tests without a production-code fix.
 
-Race execution remains unrun: `race.json` records the initial CGO-disabled
+The initial race checks could not start. `race.json` records the CGO-disabled
 attempt, and `race-cgo.json` records the explicitly enabled attempt failing to
 build because the pinned image has no `gcc`. Neither is a passing race check or
-a failing runtime test. Performance and sustained-overload campaigns remain
-separate tickets.
+a failing runtime test. See the [evidence guide](evidence.md) for later
+race and load results.
 
 The independent specification review identified missing isolated acquisition and
 verification-boundary deadline coverage. Follow-up tests add a 900 ms pause

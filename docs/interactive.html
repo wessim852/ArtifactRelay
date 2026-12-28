@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ArtifactRelay · Request walkthrough</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b111b;
+  --panel: #101a27;
+  --line: #273445;
+  --text: #f4f7fa;
+  --muted: #a1afc1;
+  --mint: #62e6bc;
+  --amber: #ffc577;
+  --error: #ff978b;
+  --mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
+  font: 16px/1.55 "Inter", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+* { box-sizing: border-box }
+body,h1,h2,h3,p { margin: 0 }
+a { color: inherit; text-decoration: none }
+a:hover { color: var(--mint) }
+button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; padding: 0 }
+button:disabled { opacity: .38; cursor: default }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--mint); outline-offset: 4px }
+[hidden] { display: none !important }
+.wrap { width: min(1180px, 92%); margin: auto }
+header { border-bottom: 1px solid var(--line) }
+header .wrap, nav, .brand, .tools, .tabs, .controls, .status, .section-title {
+  display: flex; align-items: center; gap: 16px
+}
+header .wrap { height: 76px; justify-content: space-between }
+.brand { font-size: 20px; font-weight: 700; letter-spacing: -.8px; gap: 10px }
+nav { gap: 30px; font-size: 14px; color: var(--muted) }
+nav a:first-child { color: var(--text) }
+.repo { border: 1px solid #394658; padding: 7px 14px; border-radius: 8px; font-size: 14px }
+h1 { font-size: clamp(34px,4vw,56px); line-height: 1.12; letter-spacing: -.055em; font-weight: 650 }
+.intro { margin: 44px 0 28px }
+.intro p { font-size: 17px; color: var(--muted); margin-top: 10px }
+code, .mono { font: 14px/1.5 var(--mono) }
+code { color: var(--mint) }
+.frame { border-radius: 16px; background: var(--panel); border: 1px solid var(--line); overflow: hidden }
+.tools { justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--line); gap: 10px }
+.tabs { gap: 4px; flex-wrap: wrap }
+.tabs button, .switch, .controls button, .choice button {
+  font-size: 14px; font-weight: 550; border-radius: 8px; padding: 9px 15px; white-space: nowrap
+}
+.tabs button, .choice button { color: var(--muted) }
+.tabs button:hover, .choice button:hover, .switch:hover, .controls button:not(:disabled):hover { background: #223144; color: white }
+.tabs button[aria-pressed=true], .choice button[aria-pressed=true] { background: #193936; color: var(--mint) }
+.switch { display: flex; gap: 9px; align-items: center; border: 1px solid #344455 }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) 330px; min-height: 375px }
+.canvas {
+  position: relative; display: grid; place-items: center; padding: 40px 12px 25px;
+  background: radial-gradient(#293647 1px, transparent 1px) 0 0 / 19px 19px, #0d1622
+}
+.canvas .mono { position: absolute; left: 22px; top: 18px; color: var(--muted); font-size: 12px }
+.canvas .mono b { color: var(--mint); font-weight: 500 }
+#map { display: block; width: 100%; max-width: 810px; overflow: visible }
+.wire { fill: none; stroke: #46586a; stroke-width: 1.7; stroke-dasharray: 5 5 }
+.wire.active { stroke: var(--mint); stroke-width: 2.6; stroke-dasharray: none }
+.wire.bad { stroke: var(--error) }
+.service { text-anchor: middle; color: #93a9bf; cursor: pointer }
+.face { fill: var(--face, #1a2b3e) }
+.top { fill: var(--top, #2b4156) }
+.side { fill: var(--side, #122236) }
+.edge { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round }
+.light { fill: currentColor }
+.service .label { fill: var(--text); font-weight: 600; font-size: 16px }
+.service .sub { fill: var(--muted); font-size: 12px; font-family: var(--mono) }
+.service.active { color: var(--mint); --face: #15493f; --side: #123831; --top: #286155 }
+.service.active .sub { fill: var(--mint) }
+.service.bad, .service.bad .sub { color: var(--error); fill: var(--error) }
+.service:hover .label, .service:focus-visible .label { fill: var(--mint) }
+.service:focus-visible { outline: none }
+.service:focus-visible .hitbox { stroke: var(--mint); stroke-dasharray: 4 4 }
+.service .hitbox { fill: transparent }
+.step { background: #131e2c; border-left: 1px solid var(--line); padding: 29px 26px; display: flex; flex-direction: column }
+.kicker { font: 600 12px/1.5 var(--mono); text-transform: uppercase; letter-spacing: .11em; color: var(--mint) }
+.step h2 { font-size: 25px; letter-spacing: -.035em; line-height: 1.25; margin: 16px 0 12px }
+.step p { color: #b5c2d1; font-size: 15px }
+.status { justify-content: space-between; margin-top: auto; padding-top: 20px; color: var(--muted); font-size: 13px }
+.status b { color: var(--text); font: 14px var(--mono) }
+.status + .status { padding-top: 10px; margin-top: 0 }
+.status .failure { color: var(--error) }
+.status .success { color: var(--mint) }
+.controls { gap: 10px; padding: 18px 22px; border-top: 1px solid var(--line) }
+.controls button { border: 1px solid #344455; min-width: 44px }
+.controls .primary { color: #071a16; background: var(--mint); border-color: var(--mint); min-width: 97px }
+.controls .primary:not(:disabled):hover { background: #a4f8dc; color: #071a16 }
+#progress { display: flex; flex: 1; gap: 5px; margin: 0 13px }
+#progress button { flex: 1; padding: 14px 0; min-width: 0; border: 0 }
+#progress button::before { content: ""; background: #364355; display: block; height: 4px; border-radius: 2px }
+#progress button.done::before { background: #347465 }
+#progress button[aria-current=step]::before, #progress button:hover::before { background: var(--mint) }
+#sequence { padding: 16px; overflow-x: auto; background: #0d1622; text-align: center }
+#sequence svg { width: 100%; height: auto; min-width: 610px; max-width: 820px !important }
+#sequence ol { text-align: left; color: var(--muted) }
+#sequence li button { padding: 5px; text-align: left }
+#sequence [aria-current=step] { color: var(--mint) }
+#sequence .messageText { cursor: pointer }
+#sequence .selected { fill: var(--mint) !important; font-weight: bold }
+section { scroll-margin-top: 24px }
+section + section { margin-top: 60px }
+.section-title { justify-content: space-between; flex-wrap: wrap; margin-bottom: 18px }
+.section-title h2 { font-size: 30px; letter-spacing: -.045em }
+.section-title a, footer a { font-size: 14px; color: var(--mint) }
+.decisions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px }
+article { padding: 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel) }
+article h3 { font-size: 19px; letter-spacing: -.025em; margin-bottom: 9px }
+article p, details, .results p { color: var(--muted); font-size: 15px }
+details { margin-top: 18px; border-bottom: 1px solid var(--line); padding: 0 0 18px }
+summary { color: var(--text); cursor: pointer; font-size: 17px; font-weight: 550 }
+details p { margin-top: 10px; max-width: 85ch }
+.choice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 14px }
+.results { display: grid; grid-template-columns: 1fr 1fr; gap: 20px }
+.plot { display: grid; grid-template-columns: 85px 1fr 86px; gap: 12px; align-items: center; margin: 18px 0; font-size: 14px }
+.track { height: 10px; border-radius: 3px; background: #233142; overflow: hidden }
+.bar { background: var(--amber); height: 100%; width: 0; transition: width .35s }
+.plot + .plot .bar { background: var(--mint) }
+.plot .mono { text-align: right }
+footer { margin: 52px 0 30px; border-top: 1px solid var(--line); padding-top: 20px; display: flex; flex-wrap: wrap; gap: 22px }
+@media(max-width: 1000px) {
+  .workspace { grid-template-columns: minmax(0, 1fr) 290px }
+  .step { padding: 22px 20px }
+  .tabs button, .switch { padding: 9px 10px; font-size: 13px }
+  .tools { padding: 12px }
+}
+@media(max-width: 820px) {
+  nav { display: none }
+  header .wrap { height: 62px }
+  .intro { margin: 30px 0 20px }
+  .intro p { font-size: 15px }
+  .workspace, .decisions, .results { grid-template-columns: 1fr }
+  .step { border: 0; border-top: 1px solid var(--line); min-height: 240px }
+  .tools { flex-wrap: wrap }
+  .controls { padding: 12px; gap: 6px }
+  .controls button { padding: 8px 10px }
+  #progress { margin: 0 5px }
+  .canvas { padding-top: 52px }
+  .controls { position: sticky; bottom: 0; background: var(--panel) }
+  #flow .frame { overflow: clip }
+  .canvas .mono { top: 14px; left: 14px }
+}
+@media(max-width: 560px) {
+  .tabs { gap: 2px }
+  .tabs button { padding: 7px 9px }
+  .switch { padding: 6px 9px }
+  .controls { flex-wrap: wrap; justify-content: space-between; padding-top: 2px }
+  #progress { order: -1; flex-basis: 100%; margin: 0 }
+  .controls .primary { flex: 1 }
+  .step h2 { font-size: 22px }
+  .step { min-height: 265px }
+  .service .label { font-size: 15px }
+  .service .sub { font-size: 11px }
+  section + section { margin-top: 40px }
+}
+@media(prefers-reduced-motion: reduce) { .bar { transition: none } }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a href="#flow" class="brand">
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="#62e6bc" stroke-width="2.4" stroke-linejoin="round">
+      <path d="M2 9 16 2l14 7-14 7z" fill="#21483f"/><path d="m2 16 14 7 14-7M2 23l14 7 14-7"/>
+    </svg>ArtifactRelay
+  </a>
+  <nav aria-label="Page sections"><a href="#flow">Request flow</a><a href="#design">Architecture</a><a href="#results">Measurements</a></nav>
+  <a class="repo" href="https://github.com/wessim852/ArtifactRelay">GitHub ↗</a>
+</div></header>
+<main class="wrap">
+<section id="flow">
+  <div class="intro">
+    <h1>Follow an artifact request</h1>
+    <p>Simulate a request to see how two Go gateways find, verify and deliver a file by its SHA-256 digest.</p>
+  </div>
+  <div class="frame">
+    <div class="tools">
+      <div class="tabs" role="group" aria-label="Simulated scenarios">
+        <button aria-pressed="true">Cold miss</button>
+        <button aria-pressed="false">Warm hit</button>
+        <button aria-pressed="false">Corrupt cache</button>
+        <button aria-pressed="false">Origin down</button>
+        <button aria-pressed="false">Concurrent requests</button>
+      </div>
+      <button class="switch" id="view" aria-pressed="false">
+        <svg width="17" height="17" viewBox="0 0 18 18" stroke="currentColor" fill="none" stroke-width="1.5" aria-hidden="true"><path d="M2 2v14M16 2v14M2 5h14l-3-3m3 3-3 3M16 13H2l3 3m-3-3 3-3"/></svg>
+        <span>Sequence view</span>
+      </button>
+    </div>
+    <div class="workspace">
+      <div class="canvas" id="topology">
+        <div class="mono"><b>GET</b> /artifacts/9624a43e…00dd668</div>
+        <svg id="map" viewBox="0 0 790 320" role="group" aria-label="Interactive request path. Select a service for details.">
+          <defs>
+            <g id="server" class="edge">
+              <path class="top" d="M-39-13 0-33 39-13 0 7Z"/>
+              <path class="face" d="M-39-13 0 7v22l-39-20Z"/>
+              <path class="side" d="M0 7 39-13V9L0 29Z"/>
+              <path d="M-31 1l14 7m25 5 22-11m-22 17 22-11"/>
+              <circle class="light" cx="-9" cy="12" r="1.5"/>
+            </g>
+            <g id="disk" class="edge">
+              <path class="face" d="M-34 0v16c0 21 68 21 68 0V0"/>
+              <ellipse class="top" rx="34" ry="15"/>
+              <path d="M-22 18l8 3m8 2 2 .2"/>
+            </g>
+            <marker id="arrow" viewBox="0 0 10 10" markerWidth="6" markerHeight="6" refX="8" refY="5" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="context-stroke"/></marker>
+          </defs>
+          <g id="links">
+            <path id="cp" class="wire" d="M118 143H199"/>
+            <path id="pg" class="wire" d="M315 143H402"/>
+            <path id="gr" class="wire" d="M526 143H564Q580 143 580 127V78Q580 62 596 62H654"/>
+            <path id="go" class="wire" d="M526 143H564Q580 143 580 159V211Q580 227 596 227H654"/>
+          </g>
+          <g id="client" class="service" transform="translate(65 143)" role="button" tabindex="0" aria-label="Client">
+            <rect class="hitbox" x="-57" y="-55" width="114" height="145" rx="10"/>
+            <g class="edge">
+              <path class="top" d="M-35-39 27-8V29L-35-2Z"/>
+              <path class="side" d="M-29-30 21-5V18L-29-7Z"/>
+              <path class="face" d="M-35-2 27 29 44 20 44 26 27 35-35 4Z"/>
+              <path class="top" d="M-35-2 27 29 44 20-18-11Z"/>
+              <path d="m-19-19 6 7-6 2m12 5 9 4"/>
+            </g>
+            <text class="label" y="61">Client</text><text class="sub" y="81">HTTP/1.1</text>
+          </g>
+          <g id="proxy" class="service" transform="translate(256 143)" role="button" tabindex="0" aria-label="NGINX proxy">
+            <rect class="hitbox" x="-54" y="-55" width="108" height="145" rx="10"/>
+            <use href="#server" y="7"/>
+            <path class="edge top" d="M-39-6 0-26 39-6 0 14Z"/>
+            <path class="edge" d="M-16-6H0m0 0 12-7m-12 7 12 7M8-14h6v4M8 2h6v-4"/>
+            <text class="label" y="61">NGINX</text><text class="sub" y="81">Round robin</text>
+          </g>
+          <g id="gateway" class="service" transform="translate(465 143)" role="button" tabindex="0" aria-label="Go gateways">
+            <rect class="hitbox" x="-60" y="-64" width="120" height="155" rx="10"/>
+            <use href="#server" y="11"/><use href="#server" y="-14"/>
+            <text class="label" y="61">Go gateway</text><text class="sub" y="81">Gateway A</text>
+          </g>
+          <g id="redis" class="service" transform="translate(710 62)" role="button" tabindex="0" aria-label="Redis cache owner">
+            <rect class="hitbox" x="-65" y="-50" width="130" height="139" rx="10"/>
+            <use href="#disk" y="8"/><use href="#disk" y="-10"/><use href="#disk" y="-28"/>
+            <text class="label" y="57">Redis B</text><text class="sub" y="77">Cache owner</text>
+          </g>
+          <g id="origin" class="service" transform="translate(710 227)" role="button" tabindex="0" aria-label="HTTP origin">
+            <rect class="hitbox" x="-65" y="-51" width="130" height="139" rx="10"/>
+            <g class="edge">
+              <path class="side" d="M0-8 35-26V13L0 31Z"/>
+              <path class="face" d="M-35-26 0-8V31L-35 13Z"/>
+              <path class="top" d="M-35-26 0-44 35-26 0-8Z"/>
+              <path d="M-17-35 18-17v14l-8 4v-14l-35-18M-27 7l15 8"/>
+            </g>
+            <text class="label" y="57">Origin</text><text class="sub" y="77">HTTP source</text>
+          </g>
+          <circle id="packet" r="5" fill="#62e6bc" visibility="hidden"><animateMotion dur="1.7s" repeatCount="indefinite"/></circle>
+        </svg>
+      </div>
+      <div id="sequence" hidden></div>
+      <aside class="step">
+        <div aria-live="polite" aria-atomic="true">
+          <div class="kicker" id="counter">Step 1 of 9</div>
+          <h2 id="title">Request a file</h2>
+          <p id="explain">The client sends the SHA-256 digest from its manifest. The digest identifies the exact bytes the client expects.</p>
+        </div>
+        <div class="status"><span>Origin attempts</span><b id="attempts">0</b></div>
+        <div class="status"><span>Client response</span><b id="response">Pending</b></div>
+      </aside>
+    </div>
+    <div class="controls">
+      <button id="prev" aria-label="Previous step">←</button>
+      <button id="play" class="primary">▶ Play</button>
+      <button id="next" aria-label="Next step">→</button>
+      <div id="progress" role="group" aria-label="Jump to a step"></div>
+      <button id="reset">↻ Reset</button>
+    </div>
+  </div>
+  <noscript><p>Enable JavaScript for the simulation or read the <a href="architecture.md">architecture guide</a>.</p></noscript>
+</section>
+<section id="design">
+  <div class="section-title"><h2>How the system works</h2><a href="architecture.md">Architecture guide ↗</a></div>
+  <div class="decisions">
+    <article>
+      <h3>Verify before delivery</h3>
+      <p>A digest identifies a file up to 1 MiB. The gateway buffers the candidate and hashes it before sending success headers. It checks Redis bytes just as carefully as origin bytes.</p>
+    </article>
+    <article>
+      <h3>Choose one owner</h3>
+      <p>Each Redis node has 128 positions on a consistent hash ring. Both gateways choose the first position clockwise from the digest. If that owner fails, the gateway falls back to the origin.</p>
+    </article>
+    <article>
+      <h3>Share work locally</h3>
+      <p>A mutex protects each gateway’s registry of active loads. A goroutine performs the retrieval and a channel signals completion. A caller can leave while the others keep waiting.</p>
+    </article>
+  </div>
+  <details>
+    <summary>What happens when a dependency stalls?</summary>
+    <p>Each caller has five seconds including delivery. The shared load has its own three-second deadline. The cache read and refill each get up to 100 ms and the origin gets up to two seconds, capped by the remaining shared time. A local cancellation can close a socket while Redis continues executing a command it already received.</p>
+    <p>NGINX uses inactivity timers. Progress resets them, so the public transfer can last longer than five seconds. A failed origin attempt ends the load. A later GET starts fresh work.</p>
+  </details>
+  <details>
+    <summary>How much work can run at once?</summary>
+    <p>Each gateway admits 32 requests, 32 shared loads, four origin operations and eight Redis sockets per node. The proxy limits processed requests to 64. Fast failures release slots quickly, so these limits give no guarantee about request rate or connection churn.</p>
+  </details>
+  <details>
+    <summary>What survives a failure?</summary>
+    <p>A verified cache hit can survive origin loss. A miss still needs the origin. A failed owner stays on the ring, and a successful refill targets that same owner. Changing membership requires stopping both gateways and restarting them with matching configuration. New owners refill on demand.</p>
+    <p>The single host, NGINX and origin are single points of failure. The demo assumes trusted local users and synthetic data. SHA-256 checks content identity. It provides no publisher authentication.</p>
+  </details>
+</section>
+<section id="results">
+  <div class="section-title"><h2>Measured on one host</h2><a href="evidence.md">Methods and evidence ↗</a></div>
+  <div class="results">
+    <article>
+      <h3>Cold vs. warm latency</h3>
+      <div class="choice" role="group" aria-label="Synthetic origin header delay">Origin delay
+        <button aria-pressed="true">0 ms</button><button aria-pressed="false">100 ms</button>
+      </div>
+      <div class="plot"><span>Cold</span><div class="track"><div class="bar"></div></div><b class="mono"></b></div>
+      <div class="plot"><span>Warm</span><div class="track"><div class="bar"></div></div><b class="mono"></b></div>
+      <p>Median of three run medians for each synthetic header delay. Across 1,536 pairs, every repeat had a verified hit and zero new origin requests.</p>
+    </article>
+    <article>
+      <h3>Verified deliveries per second</h3>
+      <div class="choice" role="group" aria-label="Concurrent clients">Clients
+        <button aria-pressed="false">1</button><button aria-pressed="false">8</button><button aria-pressed="false">32</button><button aria-pressed="true">64</button>
+      </div>
+      <div class="plot"><span>1 gateway</span><div class="track"><div class="bar"></div></div><b class="mono"></b></div>
+      <div class="plot"><span>2 gateways</span><div class="track"><div class="bar"></div></div><b class="mono"></b></div>
+      <p>Three runs per topology with 32 prewarmed files. The second gateway doubles gateway capacity. The proxy stays at 0.25 CPU. Monitoring configuration varied across client levels.</p>
+    </article>
+  </div>
+</section>
+<footer><a href="walkthrough.md">Run the demo ↗</a><a href="api.md">HTTP contract ↗</a><a href="routing.md">Cache routing ↗</a><a href="shared-retrievals.md">Cancellation ↗</a></footer>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const tabs = [...document.querySelectorAll(".tabs button")];
+const services = [...document.querySelectorAll(".service")];
+const wires = [...document.querySelectorAll(".wire")];
+
+// Each step describes one transfer or a decision local to a service.
+const request = [
+  ["client", "proxy", "Request a file", "The client sends a GET with the SHA-256 digest from its manifest. The digest identifies the exact bytes it expects.", "GET by digest"],
+  ["proxy", "gateway", "Select a gateway", "NGINX picks gateway A by round robin. The gateway validates the request, reserves a slot and starts a shared retrieval for this digest.", "Forward GET to gateway A"],
+  ["gateway", "redis", "Read the cache owner", "The hash ring maps this digest to Redis B. One atomic Lua script checks the stored length before reading the value.", "EVAL on Redis B"]
+];
+const miss = ["redis", "gateway", "Handle a miss", "Redis B has no copy. The gateway keeps the same owner and falls back to the trusted HTTP origin.", "No cached value"];
+const fetchFile = ["gateway", "origin", "Fetch from the origin", "The gateway makes one attempt using a fresh HTTP connection. Its two-second budget includes connection setup, the entire body and verification.", "GET with a 2 s budget"];
+const verify = ["origin", "gateway", "Verify the bytes", "The gateway reads at most 1 MiB plus one byte to detect oversize. It hashes the whole file and compares it with the requested digest before committing success.", "Return file and verify SHA-256"];
+const refill = ["gateway", "redis", "Refill the same owner", "The gateway tries one SET on Redis B with a 100 ms budget. Even a failed write leaves the verified origin bytes available for delivery.", "Best-effort SET"];
+const send = ["gateway", "proxy", "Commit the response", "The gateway sends 200 OK, the exact Content-Length and the verified body. Cache-Control: no-store applies to HTTP caches.", "200 OK and verified bytes"];
+const deliver = ["proxy", "client", "Deliver the artifact", "NGINX forwards the response. The client can independently check the length and digest. A later request can use the cached copy.", "Deliver verified file", "200 OK"];
+const paths = [
+  [...request, miss, fetchFile, verify, refill, send, deliver],
+  [...request,
+    ["redis", "gateway", "Verify a cache hit", "Redis B returns the stored bytes. The gateway checks the size and recomputes SHA-256. The matching digest establishes a hit without contacting the origin.", "Read and verify cached bytes"],
+    send, deliver],
+  [...request,
+    ["redis", "gateway", "Reject corrupt bytes", "The cached file has the wrong SHA-256. The gateway discards the candidate before sending any artifact bytes and tries the origin once.", "Digest mismatch"],
+    fetchFile, verify, refill, send, deliver],
+  [...request, miss, fetchFile,
+    ["origin", "gateway", "Connection failed", "The stopped origin cannot accept the connection. The gateway counts the attempt before connecting. It terminates the retrieval without a retry.", "Connection refused"],
+    ["gateway", "proxy", "Return an error", "The gateway returns 502 with the JSON error code origin_failure. NGINX preserves the application error and does not replay the request.", "502 origin_failure"],
+    ["proxy", "client", "Fail once", "The client receives the error. A new GET after the origin restarts can refill Redis B. A warm copy would have survived this outage.", "Return error to client", "502 Bad Gateway"]],
+  [request[0], request[1],
+    ["client", "proxy", "A second caller arrives", "Another client requests the same digest while the first load is active. In this example both requests reach gateway A.", "Second GET for the same digest"],
+    ["proxy", "gateway", "Join the existing load", "Gateway A finds the active digest under its mutex. The second caller waits on the same completion channel. A request at gateway B could start an independent load.", "Join active retrieval"],
+    request[2], miss, fetchFile,
+    ["client", "gateway", "One caller cancels", "The initiating caller disconnects. Its request ends, but the shared goroutine has its own deadline. The remaining caller can still receive the result.", "Caller cancels while work continues"],
+    verify, refill, send,
+    ["proxy", "client", "Serve the remaining caller", "One origin fetch served the shared load. The gateway removed its registry entry on completion. The remaining caller receives verified bytes.", "Deliver to the remaining caller", "200 OK"]]
+];
+const descriptions = {
+  client: ["Client", "The caller supplies a digest from an external manifest. The public API has no upload or discovery endpoint."],
+  proxy: ["NGINX", "The only public API listener is on loopback. NGINX balances requests across two gateways and never replays a failed request."],
+  gateway: ["Go gateways", "Each gateway owns its request slots and active retrievals. Both use the same membership configuration to choose a cache owner."],
+  redis: ["Redis B", "The illustrated digest maps to B. Redis A and C own other digests. There are no replicas or alternate owners. Eviction can make a later request cold."],
+  origin: ["HTTP origin", "The single trusted origin serves immutable fixture files. It verifies the corpus before listening. The gateway independently verifies every candidate."]
+};
+let path = paths[0], index = 0, timer, generation = 0;
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+function pause() {
+  clearInterval(timer);
+  timer = undefined;
+  el("play").textContent = "▶ Play";
+}
+function showStep() {
+  const [from, to, title, explanation, , response] = path[index];
+  const failed = path === paths[3] && index >= 5;
+  el("counter").textContent = "Step " + (index + 1) + " of " + path.length;
+  el("title").textContent = title;
+  el("explain").textContent = explanation;
+  el("attempts").textContent = Number(path.slice(0, index + 1).includes(fetchFile));
+  el("response").textContent = response || "Pending";
+  el("response").className = response ? (failed ? "failure" : "success") : "";
+  el("prev").disabled = index === 0;
+  el("next").disabled = index === path.length - 1;
+  if (el("next").disabled) pause();
+  for (const [i, button] of [...el("progress").children].entries()) {
+    button.classList.toggle("done", i < index);
+    button.setAttribute("aria-current", i === index ? "step" : "false");
+  }
+  for (const service of services) {
+    service.classList.toggle("active", [from, to].includes(service.id));
+    service.classList.toggle("bad", service.id === "origin" && path === paths[3]);
+  }
+  el("origin").querySelector(".sub").textContent = path === paths[3] ? "Offline" : "HTTP source";
+  const ids = links(from, to);
+  const reverse = returning(from, to);
+  for (const wire of wires) {
+    const active = ids.includes(wire.id);
+    wire.classList.toggle("active", active);
+    wire.classList.toggle("bad", active && failed);
+    wire.setAttribute("marker-start", active && reverse ? "url(#arrow)" : "none");
+    wire.setAttribute("marker-end", active && reverse ? "none" : "url(#arrow)");
+  }
+  const packet = el("packet");
+  packet.setAttribute("visibility", reduced.matches || ids.length !== 1 ? "hidden" : "visible");
+  packet.setAttribute("fill", failed ? "#ff978b" : "#62e6bc");
+  const motion = packet.firstElementChild;
+  motion.setAttribute("path", el(ids[0]).getAttribute("d"));
+  motion.setAttribute("keyPoints", reverse ? "1;0" : "0;1");
+  motion.setAttribute("keyTimes", "0;1");
+  motion.setAttribute("calcMode", "linear");
+  motion.beginElement();
+  el("sequence").querySelectorAll(".messageText, li button").forEach((node, i) => {
+    node.classList.toggle("selected", i === index);
+    node.setAttribute("aria-current", i === index ? "step" : "false");
+  });
+}
+const edges = {
+  "client-proxy": ["cp"], "proxy-gateway": ["pg"], "gateway-redis": ["gr"],
+  "gateway-origin": ["go"], "client-gateway": ["cp", "pg"]
+};
+function returning(from, to) {
+  return !edges[from + "-" + to];
+}
+function links(from, to) {
+  return edges[from + "-" + to] || edges[to + "-" + from];
+}
+function jump(i) {
+  pause();
+  index = i;
+  showStep();
+}
+function newPath(i) {
+  path = paths[i];
+  tabs.forEach((button, n) => button.setAttribute("aria-pressed", n === i));
+  el("progress").replaceChildren(...path.map((step, n) => {
+    const button = document.createElement("button");
+    button.title = (n + 1) + ". " + step[2];
+    button.setAttribute("aria-label", button.title);
+    button.onclick = () => jump(n);
+    return button;
+  }));
+  if (!el("sequence").hidden) renderSequence();
+  jump(0);
+}
+tabs.forEach((button, i) => button.onclick = () => newPath(i));
+el("prev").onclick = () => jump(index - 1);
+el("next").onclick = () => jump(index + 1);
+el("reset").onclick = () => jump(0);
+el("play").onclick = () => {
+  if (timer) return pause();
+  if (index === path.length - 1) jump(0);
+  el("play").textContent = "Ⅱ Pause";
+  timer = setInterval(() => { index++; showStep(); }, 3300);
+};
+for (const service of services) {
+  service.onclick = () => {
+    pause();
+    el("counter").textContent = "Service details";
+    [el("title").textContent, el("explain").textContent] = descriptions[service.id];
+  };
+  service.onkeydown = event => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      service.onclick();
+    }
+  };
+}
+const mobile = matchMedia("(max-width: 560px)");
+function layout() {
+  const small = mobile.matches;
+  el("map").setAttribute("viewBox", small ? "0 0 360 376" : "0 0 790 320");
+  const positions = small ? ["54 56", "180 56", "306 56", "90 284", "270 284"]
+                          : ["65 143", "256 143", "465 143", "710 62", "710 227"];
+  services.forEach((node, i) => node.setAttribute("transform", "translate(" + positions[i] + ")"));
+  const routes = small ? ["M103 56H133", "M227 56H257", "M306 151V186H90V229", "M306 151V186H270V229"]
+                       : ["M118 143H199", "M315 143H402", "M526 143H564Q580 143 580 127V78Q580 62 596 62H654", "M526 143H564Q580 143 580 159V211Q580 227 596 227H654"];
+  wires.forEach((wire, i) => wire.setAttribute("d", routes[i]));
+  showStep();
+}
+mobile.onchange = layout;
+reduced.onchange = showStep;
+
+// The numbered list is also the offline version of the Mermaid sequence.
+let mermaid;
+async function renderSequence() {
+  const version = ++generation;
+  const target = el("sequence");
+  const list = document.createElement("ol");
+  for (const [i, step] of path.entries()) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.textContent = step[4];
+    button.onclick = () => jump(i);
+    item.append(button);
+    list.append(item);
+  }
+  target.replaceChildren(list);
+  try {
+    if (!mermaid) {
+      mermaid = (await import("https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.esm.min.mjs")).default;
+      mermaid.initialize({
+        startOnLoad: false, securityLevel: "strict", theme: "dark",
+        themeVariables: { background: "#0d1622", actorBkg: "#1b3043", actorBorder: "#4e7087",
+          actorTextColor: "#f4f7fa", signalColor: "#9fb4c6", signalTextColor: "#dce6ee",
+          sequenceNumberColor: "#0b111b", fontFamily: "system-ui" },
+        sequence: { mirrorActors: false, actorMargin: 32, width: 112, height: 38, messageMargin: 22 }
+      });
+    }
+    if (version !== generation) return;
+    const diagram = [
+      "sequenceDiagram", "autonumber", "participant client as Client", "participant proxy as NGINX",
+      "participant gateway as Gateway A", "participant redis as Redis B", "participant origin as Origin",
+      ...path.map(([from, to, , , message]) => from + (returning(from, to) ? "-->>" : "->>") + to + ": " + message)
+    ].join("\n");
+    const result = await mermaid.render("trace" + version, diagram);
+    if (version !== generation) return;
+    target.innerHTML = result.svg;
+    target.querySelectorAll(".messageText").forEach((message, i) => {
+      message.onclick = () => jump(i);
+    });
+    showStep();
+  } catch {
+    // The browser can still step through the same ordered messages offline.
+    if (version === generation) target.replaceChildren(list);
+  }
+}
+el("view").onclick = () => {
+  pause();
+  const sequence = el("sequence").hidden;
+  el("topology").hidden = sequence;
+  el("sequence").hidden = !sequence;
+  el("view").setAttribute("aria-pressed", sequence);
+  el("view").querySelector("span").textContent = sequence ? "Network view" : "Sequence view";
+  if (sequence) renderSequence();
+  showStep();
+};
+const plots = [
+  [[9.24, 8.75], [113.90, 11.93]],
+  [[102.6, 99.8], [327.7, 321.3], [316.7, 316.3], [305.9, 347.4]]
+];
+document.querySelectorAll(".results article").forEach((article, chart) => {
+  const buttons = [...article.querySelectorAll("button")];
+  const rows = article.querySelectorAll(".plot");
+  const scale = Math.max(...plots[chart].flat());
+  buttons.forEach((button, i) => {
+    button.onclick = () => {
+      buttons.forEach((other, n) => other.setAttribute("aria-pressed", i === n));
+      plots[chart][i].forEach((value, n) => {
+        rows[n].querySelector(".bar").style.width = value / scale * 100 + "%";
+        rows[n].querySelector(".mono").textContent = chart ? value.toFixed(1) + "/s" : value.toFixed(2) + " ms";
+      });
+    };
+  });
+  article.querySelector("[aria-pressed=true]").click();
+});
+newPath(0);
+layout();
+</script>
+</body>
+</html>
